@@ -1,0 +1,220 @@
+:root {
+  --ink: #eee7da;
+  --ink-dim: rgb(238 231 218 / 62%);
+  --plate: rgb(20 22 24 / 72%);
+  --edge: rgb(238 231 218 / 12%);
+  --copper: #e0a066;
+
+  color: var(--ink);
+  background: #14181a;
+  font: 13px/1.5 system-ui, 'Segoe UI', sans-serif;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+#view {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: none;
+}
+
+#ui {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+#ui.hidden {
+  visibility: hidden;
+}
+
+/* Panel */
+
+.panel {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: min(300px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+  pointer-events: auto;
+  transition: opacity 0.25s;
+
+  --tp-base-background-color: rgb(20 22 24 / 82%);
+  --tp-base-shadow-color: rgb(0 0 0 / 30%);
+  --tp-container-background-color: rgb(238 231 218 / 7%);
+  --tp-container-background-color-hover: rgb(238 231 218 / 11%);
+  --tp-container-background-color-focus: rgb(238 231 218 / 14%);
+  --tp-container-background-color-active: rgb(238 231 218 / 17%);
+  --tp-container-foreground-color: var(--ink);
+  --tp-input-background-color: rgb(238 231 218 / 10%);
+  --tp-input-background-color-hover: rgb(238 231 218 / 14%);
+  --tp-input-background-color-focus: rgb(238 231 218 / 18%);
+  --tp-input-background-color-active: rgb(238 231 218 / 21%);
+  --tp-input-foreground-color: var(--ink);
+  --tp-button-background-color: #cbbfab;
+  --tp-button-background-color-hover: #ddd2bf;
+  --tp-button-background-color-focus: #ddd2bf;
+  --tp-button-background-color-active: var(--copper);
+  --tp-button-foreground-color: #1b1d1f;
+  --tp-label-foreground-color: var(--ink-dim);
+  --tp-groove-foreground-color: rgb(238 231 218 / 14%);
+  --tp-base-font-family: system-ui, 'Segoe UI', sans-serif;
+  --tp-blade-value-width: 168px;
+}
+
+/* While flying the pointer belongs to the view, so the panel steps back. */
+.flying .panel {
+  opacity: 0.35;
+}
+
+/* Readout */
+
+.hud {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 1px 14px;
+  margin: 0;
+  padding: 9px 13px;
+  border-radius: 6px;
+  background: var(--plate);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud dt {
+  color: var(--ink-dim);
+}
+
+.hud dd {
+  margin: 0;
+  min-width: 15ch;
+}
+
+/* Key legend */
+
+.keys {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 16px;
+  max-width: min(620px, calc(100vw - 660px));
+  padding: 9px 16px;
+  border-radius: 6px;
+  background: var(--plate);
+  color: var(--ink-dim);
+  transform: translateX(-50%);
+  transition: opacity 0.4s;
+}
+
+.keys strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.keys kbd {
+  margin-right: 5px;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+}
+
+.flying .keys {
+  opacity: 0;
+}
+
+@media (width < 1080px) {
+  .keys {
+    top: 12px;
+    bottom: auto;
+    left: 12px;
+    justify-content: flex-start;
+    max-width: calc(100vw - 370px);
+    transform: none;
+  }
+}
+
+/* Short notes: "Link copied" */
+
+.note {
+  position: absolute;
+  bottom: 18vh;
+  left: 50%;
+  padding: 8px 16px;
+  border-radius: 6px;
+  background: var(--plate);
+  opacity: 0;
+  transform: translateX(-50%);
+  transition: opacity 0.2s;
+}
+
+.note.shown {
+  opacity: 1;
+}
+
+/* Full-page message when nothing can be drawn */
+
+.message {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: start;
+  gap: 12px;
+  padding: 24px;
+  background: #14181a;
+  font-size: 16px;
+  pointer-events: auto;
+}
+
+.message h1 {
+  max-width: 24ch;
+  margin: 0;
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.message p {
+  max-width: 56ch;
+  margin: 0;
+  color: var(--ink-dim);
+}
+
+.message button {
+  margin-top: 8px;
+  padding: 8px 18px;
+  border: 0;
+  border-radius: 6px;
+  background: #cbbfab;
+  color: #1b1d1f;
+  font: inherit;
+  cursor: pointer;
+}
+
+.message button:hover,
+.message button:focus-visible {
+  background: var(--copper);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

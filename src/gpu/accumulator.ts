@@ -1,0 +1,122 @@
+/** One piece of work towards the anti-aliased still image. */
+export interface Strip {
+  readonly y: number;
+  readonly height: number;
+  readonly jitter: readonly [number, number];
+  /** Blend weight that keeps a running average: 1, 1/2, 1/3... */
+  readonly weight: number;
+}
+
+export const MAX_SAMPLES = 64;
+
+/** How long the view must rest before full-resolution work starts. */
+const SETTLE_SECONDS = 0.12;
+
+/** GPU time to spend per frame on the still image, so the UI and the next move stay responsive. */
+const STRIP_BUDGET_MS = 10;
+
+const MIN_ROWS = 8;
+
+/** The image is priced in this many horizontal bands; sky and surface differ a lot. */
+const BANDS = 64;
+
+/** Still frames trace finer shadows than the moving frames that the first guess comes from. */
+const STILL_COST = 2.2;
+
+function halton(index: number, base: number): number {
+  let f = 1;
+  let r = 0;
+  for (let i = index; i > 0; i = Math.floor(i / base)) {
+    f /= base;
+    r += f * (i % base);
+  }
+  return r;
+}
+
+/** Sub-pixel offset for a sample; the first one is the pixel center. */
+export function jitterFor(sample: number): readonly [number, number] {
+  if (sample === 0) return [0, 0];
+  return [halton(sample, 2) - 0.5, halton(sample, 3) - 0.5];
+}
+
+/**
+ * Schedules the still image: full resolution, one jittered sample after another.
+ * A sample may cost far more than a frame, so it is drawn in horizontal strips.
+ */
+export class Accumulator {
+  private rested = 0;
+  private row = 0;
+  private done = 0;
+  /** Measured milliseconds per row in each band; 0 where nothing was measured yet. */
+  private readonly measured = new Float32Array(BANDS);
+  /** Milliseconds per row to assume elsewhere. */
+  private guess = 0.05;
+  private initialGuess = 0.05;
+
+  /** Complete samples so far. The image is showable from the first one. */
+  get samples(): number {
+    return this.done;
+  }
+
+  get finished(): boolean {
+    return this.done >= MAX_SAMPLES;
+  }
+
+  /** Call whenever the camera, a parameter or the canvas changes. */
+  reset(): void {
+    this.rested = 0;
+    this.row = 0;
+    this.done = 0;
+    this.measured.fill(0);
+    this.guess = this.initialGuess;
+  }
+
+  /** The next strip to draw, or null while settling and once finished. */
+  next(dt: number, canvasHeight: number): Strip | null {
+    this.rested += dt;
+    if (this.rested < SETTLE_SECONDS || this.finished) return null;
+    const strip: Strip = {
+      y: this.row,
+      height: this.affordableRows(this.row, canvasHeight),
+      jitter: jitterFor(this.done),
+      weight: 1 / (this.done + 1),
+    };
+    this.row += strip.height;
+    if (this.row >= canvasHeight) {
+      this.row = 0;
+      this.done += 1;
+    }
+    return strip;
+  }
+
+  private affordableRows(from: number, canvasHeight: number): number {
+    let row = from;
+    let left = STRIP_BUDGET_MS;
+    while (row < canvasHeight) {
+      const band = Math.floor((row / canvasHeight) * BANDS);
+      const perRow = this.measured[band] || this.guess;
+      const bandEnd = Math.min(Math.ceil(((band + 1) / BANDS) * canvasHeight), canvasHeight);
+      const rows = Math.min(bandEnd - row, Math.floor(left / perRow));
+      if (rows <= 0) break;
+      row += rows;
+      left -= rows * perRow;
+    }
+    return Math.min(Math.max(row - from, MIN_ROWS), canvasHeight - from);
+  }
+
+  /** Records what a strip cost, for the same rows in later samples and as a guess for new ones. */
+  report(gpuMs: number, strip: Strip, canvasHeight: number): void {
+    if (!(gpuMs > 0)) return;
+    const perRow = gpuMs / strip.height;
+    const first = Math.floor((strip.y / canvasHeight) * BANDS);
+    const last = Math.floor(((strip.y + strip.height - 1) / canvasHeight) * BANDS);
+    this.measured.fill(perRow, first, last + 1);
+    // The next rows may well be dearer than these.
+    this.guess = Math.max(perRow * 1.4, this.initialGuess * 0.5);
+  }
+
+  /** First guess for the next still image, from the cost of a moving frame. */
+  estimate(msPerPixel: number, canvasWidth: number): void {
+    if (msPerPixel > 0) this.initialGuess = msPerPixel * canvasWidth * STILL_COST;
+  }
+}
