@@ -1,12 +1,17 @@
 import { clamp, normalizeQuat } from '../camera/math';
+import type { Offset } from '../deep/location';
 import { isFractalId } from './fractals';
 import { appliesTo, findParam, sanitize, SCHEMA, type NumberId, type ParamDef, type ParamValue, type ParamValues } from './schema';
 import { PERIOD, type Oscillation, type Scene } from './store';
 
 // A link is the page address plus a fragment, so it never reaches a server:
 // #fractal=menger&mengerScale=2.8&cam=<x_y_z_qx_qy_qz_qw>&osc=mengerRotX_-5_5_20
+// Deep views add steps too small for the position's digits: &deep=<x_y_z_exponent>
 
-/** Shortest text that keeps f32 precision, which deep camera positions need. */
+/** Enough for a zoom of about 10^1500. */
+const MAX_STEPS = 200;
+
+/** Shortest text that keeps single precision. */
 const text = (n: number): string => String(Number(n.toPrecision(9)));
 
 function encodeValue(param: ParamDef, value: ParamValue): string {
@@ -28,7 +33,11 @@ export function encodeScene(scene: Scene): string {
     if (p.local || !appliesTo(p, scene.fractal) || value === undefined || value === p.default) continue;
     out.set(p.id, encodeValue(p, value));
   }
-  if (scene.pose) out.set('cam', [...scene.pose.position, ...scene.pose.orientation].map(text).join('_'));
+  if (scene.pose) {
+    // Every digit of the position counts: the steps beyond it start exactly there.
+    out.set('cam', [...scene.pose.position.map(String), ...scene.pose.orientation.map(text)].join('_'));
+    for (const { vector, exponent } of scene.pose.beyond ?? []) out.append('deep', [...vector, exponent].join('_'));
+  }
   for (const o of scene.oscillations ?? []) {
     const param = findParam(o.param);
     if (param && appliesTo(param, scene.fractal)) {
@@ -58,6 +67,17 @@ function decodeOscillation(raw: string): Oscillation | undefined {
   };
 }
 
+/** Steps to a deep position. One bad step makes the ones after it meaningless, so reading stops there. */
+function decodeBeyond(list: readonly string[]): Offset[] {
+  const steps: Offset[] = [];
+  for (const raw of list.slice(0, MAX_STEPS)) {
+    const [x = NaN, y = NaN, z = NaN, exponent = NaN] = numbers(raw.split('_'), 4) ?? [];
+    if (!Number.isInteger(exponent) || exponent > 0 || exponent < -1e5 || !(Math.hypot(x, y, z) < 1e12)) break;
+    steps.push({ vector: [x, y, z], exponent });
+  }
+  return steps;
+}
+
 /** Reads a link's fragment. Anything unreadable is skipped, and null means it is not a scene at all. */
 export function decodeScene(fragment: string): Scene | null {
   const input = new URLSearchParams(fragment.replace(/^#/, ''));
@@ -75,6 +95,8 @@ export function decodeScene(fragment: string): Scene | null {
   const cam = numbers((input.get('cam') ?? '').split('_'), 7);
   const [x = 0, y = 0, z = 0, qx = 0, qy = 0, qz = 0, qw = 1] = cam ?? [];
 
+  const beyond = decodeBeyond(input.getAll('deep'));
+
   const oscillations = new Map<NumberId, Oscillation>();
   for (const raw of input.getAll('osc')) {
     const o = decodeOscillation(raw);
@@ -85,7 +107,7 @@ export function decodeScene(fragment: string): Scene | null {
   return {
     fractal,
     params: params as Partial<ParamValues>,
-    ...(cam ? { pose: { position: [x, y, z], orientation: normalizeQuat([qx, qy, qz, qw]) } } : {}),
+    ...(cam ? { pose: { position: [x, y, z], orientation: normalizeQuat([qx, qy, qz, qw]), beyond } } : {}),
     oscillations: [...oscillations.values()],
   };
 }

@@ -12,6 +12,12 @@ export class Animator {
   paused = false;
   private readonly clocks = new Map<NumberId, number>();
 
+  /** Starts all oscillations over. */
+  restart(): void {
+    this.clocks.clear();
+    this.paused = false;
+  }
+
   /** Values to render this frame. The input object is never modified. */
   apply(values: ParamValues, oscillations: readonly Oscillation[], dt: number): ParamValues {
     for (const id of this.clocks.keys()) {

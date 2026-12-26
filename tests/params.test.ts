@@ -119,6 +119,20 @@ describe('links', () => {
     }
   });
 
+  it('reach places far deeper than a number has digits', () => {
+    const pose = {
+      position: [0.1234567890123456, -1.9876543210987654, 1 / 3] as const,
+      orientation: [0, 0, 0, 1] as const,
+      beyond: [
+        { vector: [1.5, -0.123456789012345, 0.7] as const, exponent: -27 },
+        { vector: [0.25, 3.5, -1 / 7] as const, exponent: -210 },
+      ],
+    };
+    const back = decodeScene(encodeScene({ fractal: 'menger', params: {}, pose }))!;
+    expect(back.pose?.position).toEqual(pose.position);
+    expect(back.pose?.beyond).toEqual(pose.beyond);
+  });
+
   it('ignore damage and clamp hostile values', () => {
     expect(decodeScene('')).toBeNull();
     expect(decodeScene('#fractal=constructor')).toBeNull();

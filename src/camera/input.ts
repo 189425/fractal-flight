@@ -12,6 +12,7 @@ export interface Actions {
   fullscreen(): void;
   toggleUi(): void;
   resetView(): void;
+  showcase(): void;
   scroll(notches: number): void;
   captured(on: boolean): void;
 }
@@ -22,6 +23,8 @@ const isTyping = (target: EventTarget | null): boolean =>
 /** Turns keyboard and mouse events into flight input. Esc is the browser's: it only ends the capture. */
 export class Input {
   private readonly held = new Set<string>();
+  /** Pressed since the last frame, so that a quick tap counts even if it is over by then. */
+  private readonly tapped = new Set<string>();
   private turnX = 0;
   private turnY = 0;
   private dragging = false;
@@ -65,18 +68,20 @@ export class Input {
 
   /** Reads the state for this frame. Mouse movement is consumed. */
   sample(fov: number): FlightInput {
-    const axis = (positive: string, negative: string): number =>
-      Number(this.held.has(positive)) - Number(this.held.has(negative));
+    const down = (key: string): boolean => this.held.has(key) || this.tapped.has(key);
+    const axis = (positive: string, negative: string): number => Number(down(positive)) - Number(down(negative));
     const turn = (LOOK_SENSITIVITY * fov) / 60;
     const look = [this.turnX * turn, this.turnY * turn] as const;
     this.turnX = 0;
     this.turnY = 0;
-    return {
+    const input: FlightInput = {
       move: [axis('KeyD', 'KeyA'), axis('Space', 'KeyC'), axis('KeyW', 'KeyS')],
       roll: axis('KeyE', 'KeyQ'),
-      boost: this.held.has('ShiftLeft') || this.held.has('ShiftRight'),
+      boost: down('ShiftLeft') || down('ShiftRight'),
       look,
     };
+    this.tapped.clear();
+    return input;
   }
 
   private capture(): void {
@@ -89,6 +94,7 @@ export class Input {
 
   private release(): void {
     this.held.clear();
+    this.tapped.clear();
     this.dragging = false;
   }
 
@@ -98,11 +104,13 @@ export class Input {
     if (FLIGHT_KEYS.has(e.code)) {
       e.preventDefault(); // Space would press a focused button
       this.held.add(e.code);
+      this.tapped.add(e.code);
       return;
     }
     if (e.repeat) return;
     if (e.code === 'KeyF') this.actions.fullscreen();
     else if (e.code === 'KeyH') this.actions.toggleUi();
     else if (e.code === 'KeyR') this.actions.resetView();
+    else if (e.code === 'KeyT') this.actions.showcase();
   }
 }

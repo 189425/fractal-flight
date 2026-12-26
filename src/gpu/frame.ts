@@ -1,4 +1,5 @@
-import { eulerColumns, length, radians, rotate, type Quat, type Vec3 } from '../camera/math';
+import { eulerColumns, radians, rotate, type Quat, type Vec3 } from '../camera/math';
+import type { FractalMap } from '../deep/maps';
 import { FRACTALS } from '../params/fractals';
 import { findPalette, linearRgb, STOPS } from '../params/palettes';
 import { SCHEMA, type FractalId, type ParamDef, type ParamValues } from '../params/schema';
@@ -11,14 +12,21 @@ const HEADER: readonly Field[] = [
   { name: 'cameraRight', type: 'vec3f' },
   { name: 'tanHalfFov', type: 'f32' },
   { name: 'cameraUp', type: 'vec3f' },
-  { name: 'minEpsilon', type: 'f32' },
+  { name: 'unit', type: 'f32' },
   { name: 'cameraForward', type: 'vec3f' },
   { name: 'bound', type: 'f32' },
   { name: 'lightDirection', type: 'vec3f' },
   { name: 'resting', type: 'u32' },
   { name: 'skyLow', type: 'vec3f' },
+  { name: 'perWorld', type: 'f32' },
   { name: 'skyHigh', type: 'vec3f' },
+  { name: 'clearance', type: 'f32' },
   { name: 'glowColor', type: 'vec3f' },
+  { name: 'bail2', type: 'f32' },
+  { name: 'plain2', type: 'f32' },
+  { name: 'lastLevel', type: 'u32' },
+  { name: 'levelCap', type: 'u32' },
+  { name: 'frame', type: 'u32' },
   { name: 'jitter', type: 'vec2f' },
   { name: 'resolution', type: 'vec2f' },
   { name: 'iterRot', type: 'mat3x3f' },
@@ -36,30 +44,27 @@ const FIELDS: readonly Field[] = [...HEADER, ...UNIFORM_PARAMS.map(fieldFor)];
 export const UNIFORMS = layoutStruct(FIELDS);
 export const UNIFORMS_WGSL = structSource('Uniforms', FIELDS);
 
-/**
- * Smallest distance f32 can still resolve around a position. Finer detail than
- * this is rounding noise, which is what limits how deep a flight can go.
- */
-export function resolvable(position: Vec3): number {
-  return 5e-7 * Math.max(0.5, length(position));
-}
-
-/** Closest the camera may get to a surface before a pixel falls below that limit. */
-export function minApproach(position: Vec3): number {
-  return 400 * resolvable(position);
-}
-
 export interface View {
   readonly fractal: FractalId;
   readonly values: ParamValues;
+  readonly map: FractalMap;
+  /** Rounded; deep positions only exist as an orbit. */
   readonly position: Vec3;
   readonly orientation: Quat;
+  /** The shader measures lengths in units of 2^unit. */
+  readonly unit: number;
+  /** Distance from the camera to the surface, in those units. */
+  readonly clearance: number;
+  /** Index of the last point of the camera's orbit. */
+  readonly lastLevel: number;
   readonly width: number;
   readonly height: number;
   /** Whether this belongs to the still image, which can afford finer work. */
   readonly resting: boolean;
   /** Sub-pixel offset of this sample, in pixels. */
   readonly jitter: readonly [number, number];
+  /** Counts up, so that noise differs from frame to frame. */
+  readonly frame: number;
 }
 
 export function packUniforms(out: UniformWriter, view: View): void {
@@ -73,7 +78,14 @@ export function packUniforms(out: UniformWriter, view: View): void {
   out.vector('cameraForward', rotate(orientation, [0, 0, -1]));
   out.number('tanHalfFov', tanHalfFov);
   out.number('pixelSize', (2 * tanHalfFov) / height);
-  out.number('minEpsilon', resolvable(position));
+  out.number('unit', 2 ** view.unit);
+  out.number('perWorld', 2 ** Math.min(-view.unit, 100));
+  out.number('clearance', view.clearance);
+  out.number('bail2', view.map.bail2);
+  out.number('plain2', view.map.plain ** 2);
+  out.number('lastLevel', view.lastLevel);
+  out.number('levelCap', Math.min(view.map.cap, 0xffffffff));
+  out.number('frame', view.frame);
   out.number('bound', info.bound(values));
 
   const azimuth = radians(values.lightAzimuth);

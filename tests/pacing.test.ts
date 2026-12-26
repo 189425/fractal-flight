@@ -41,6 +41,14 @@ describe('dynamic resolution', () => {
     expect(100 * scales.at(-1)! ** 2).toBeLessThan(1000 / 60);
   });
 
+  it('ignores a single slow frame', () => {
+    const controller = new ResolutionController();
+    const before = settle(controller, 40).at(-1)!;
+    controller.report(90, before, 60, 1);
+    expect(controller.current(true, 1)).toBe(before);
+    expect(Math.min(...settle(controller, 40, 20))).toBeGreaterThan(0.95 * before);
+  });
+
   it('never leaves its limits', () => {
     const controller = new ResolutionController();
     settle(controller, 1e5);
@@ -103,12 +111,30 @@ describe('still image', () => {
       const sample = a.samples;
       const strip = a.next(1, HEIGHT);
       if (!strip) continue;
-      expect(strip.weight).toBeCloseTo(1 / (sample + 1));
+      expect(strip.first).toBe(sample === 0 && strip.y === 0);
       for (let y = strip.y; y < strip.y + strip.height; y++) rows[sample]![y]!++;
       a.report(3 + (sample % 5) * 7, strip, HEIGHT);
     }
     expect(rows.every((r) => r.every((n) => n === 1))).toBe(true);
     expect(a.next(1, HEIGHT)).toBeNull();
+  });
+
+  it('forgets the moving image it starts from, and weighs the rest about evenly', () => {
+    const a = new Accumulator();
+    a.next(1, HEIGHT);
+    a.reset();
+    const shares: number[] = [];
+    let start = 1;
+    while (!a.finished) {
+      const strip = a.next(1, HEIGHT);
+      if (!strip || strip.y > 0) continue;
+      start *= 1 - strip.weight;
+      shares.forEach((s, i) => (shares[i] = s * (1 - strip.weight)));
+      shares.push(strip.weight);
+    }
+    expect(start).toBeLessThan(1e-3);
+    expect(start + shares.reduce((x, y) => x + y)).toBeCloseTo(1);
+    expect(Math.max(...shares)).toBeLessThan(2.5 / MAX_SAMPLES);
   });
 
   it('keeps strips near the budget once it knows what each part costs', () => {

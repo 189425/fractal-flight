@@ -2,6 +2,7 @@ import {
   add,
   axisAngle,
   clamp,
+  conjugate,
   dot,
   length,
   lookAt,
@@ -10,22 +11,26 @@ import {
   normalizeQuat,
   rotate,
   scale,
-  sub,
   type Quat,
   type Vec3,
 } from './math';
+import { Lookahead } from './lookahead';
 
-/** Distance to the fractal, measured on the GPU a frame or two ago. */
-export interface Probe {
-  readonly distance: number;
-  /** Direction away from the surface; zero when the GPU found none. */
+/**
+ * What the camera flies through. Lengths near the surface can be far below what
+ * a double holds, so distances are base-2 logarithms and steps come with an exponent.
+ */
+export interface Surroundings {
+  /** log2 of the distance to the surface, or -Infinity inside the shape. */
+  readonly logDistance: number;
+  /** Direction away from the surface; zero when unknown. */
   readonly normal: Vec3;
+  /** Rounded position, good enough for anything but the surface. */
   readonly position: Vec3;
-}
-
-export interface Pose {
-  readonly position: Vec3;
-  readonly orientation: Quat;
+  /** Moves by step * 2^exponent. Returns false, and stays, if that would end inside. */
+  move(step: Vec3, exponent: number): boolean;
+  /** What logDistance would be at step * 2^exponent from here. */
+  measure(step: Vec3, exponent: number): number;
 }
 
 export interface FlightInput {
@@ -38,102 +43,102 @@ export interface FlightInput {
   readonly look: readonly [number, number];
 }
 
-export interface Surroundings {
-  /** The camera never gets closer to a surface than this. */
-  readonly minDistance: number;
-  /** Nor further from the origin than this. */
+export interface Limits {
+  /** The camera never gets further from the origin than this. */
   readonly maxRadius: number;
+  /** log2 of the distance to keep while the shape itself is moving; -Infinity for none. */
+  readonly keepAway: number;
 }
 
 const BOOST = 3.5;
 const ROLL_RATE = 1.4; // radians per second
 const MIN_SPEED = 0.05;
 const MAX_SPEED = 12;
+/** Seconds over which the pace follows the distance, so passing thin features doesn't jerk. */
+const PACE_SECONDS = 0.35;
+/** How much a free way ahead adds to the pace: 0 is not at all, 1 is as if nothing else were near. */
+const DARING = 0.65;
+const SPEED_UP_SECONDS = 0.5;
+/** The speed doubles at most this many times a second, so that leaving is as gentle as arriving. */
+const DOUBLINGS = 2.6;
+const SLOW_DOWN_SECONDS = 0.2;
+/** Distance estimates can be up to twice too long, so no step takes more than this share. */
+const SAFE_SHARE = 0.4;
+const MAX_SUBSTEPS = 6;
 
 /** Exponential smoothing that behaves the same at any frame rate. */
 const approach = (from: number, to: number, dt: number, seconds: number): number =>
   to + (from - to) * Math.exp(-dt / seconds);
 
-/**
- * Limits a step so it cannot pass through the surface. The probe is slightly
- * old, but distance can shrink by at most the length travelled since, which
- * gives a safe lower bound for the distance now.
- */
-export function limitStep(step: Vec3, position: Vec3, probe: Probe, minDistance: number): Vec3 {
-  const now = probe.distance - length(sub(position, probe.position));
-  const clearance = now - minDistance;
-  const n = normalize(probe.normal, [0, 0, 0]);
-  // Take out the part heading into the surface; the rest slides along it.
-  const inward = -dot(step, n);
-  const allowed = Math.max(0, clearance * 0.5);
-  let out = inward > allowed ? add(step, scale(n, inward - allowed)) : step;
-  const longest = 0.5 * Math.max(now, minDistance);
+/** Limits a step so it cannot pass through a surface at this distance, and slides along it instead. */
+export function limitStep(step: Vec3, distance: number, normal: Vec3): Vec3 {
+  const inward = -dot(step, normal);
+  const allowed = distance * SAFE_SHARE;
+  let out = inward > allowed ? add(step, scale(normal, inward - allowed)) : step;
+  const longest = 0.5 * distance;
   const len = length(out);
   if (len > longest) out = scale(out, longest / len);
   return out;
 }
 
 export class Flight {
-  position: Vec3 = [0, 0, 4];
   orientation: Quat = [0, 0, 0, 1];
   /** Multiplier set with the scroll wheel. */
   speed = 1;
 
-  private probe: Probe | null = null;
   private thrust: Vec3 = [0, 0, 0];
   private rolling = 0;
-  /** Smoothed distance that sets the pace, so passing thin features doesn't jerk. */
-  private cruise = 0;
-  private eject = 0;
-  private lastRate = 0;
+  /** log2 of the smoothed distance that sets the pace. Null right after a jump. */
+  private pace: number | null = null;
+  /** Pace of change of `pace`, for a smooth start and end to every slowdown. */
+  private paceRate = 0;
+  private readonly ahead: Lookahead;
+  /** log2 of what the free way ahead adds to the pace, smoothed. */
+  private daring = 0;
+  /** log2 of the speed of the last frame, or null after a stop. */
+  private cruise: number | null = null;
+  /** log2 of the next push out of a shape that closed around the camera. */
+  private eject: number | null = null;
+  private wayOut: Vec3 = [0, 0, 0];
+  private lastLog = 0;
 
-  get pose(): Pose {
-    return { position: this.position, orientation: this.orientation };
+  constructor(private readonly at: Surroundings) {
+    this.ahead = new Lookahead(at);
   }
 
-  get distance(): number | null {
-    return this.probe?.distance ?? null;
-  }
-
-  /** Units per second at the last update. */
-  get rate(): number {
-    return this.lastRate;
-  }
-
-  /** Jumps to a pose. The old distance no longer applies, so movement waits for a new one. */
-  place(pose: Pose): void {
-    this.position = pose.position;
-    this.orientation = normalizeQuat(pose.orientation);
+  /** Forgets all movement, after the position was changed from outside. */
+  halt(orientation: Quat): void {
+    this.orientation = normalizeQuat(orientation);
     this.thrust = [0, 0, 0];
     this.rolling = 0;
-    this.probe = null;
-    this.cruise = 0;
-    this.eject = 0;
+    this.pace = null;
+    this.paceRate = 0;
+    this.ahead.reset();
+    this.daring = 0;
+    this.cruise = null;
+    this.eject = null;
   }
 
-  placeLookingAt(position: Vec3, target: Vec3): void {
-    this.place({ position, orientation: lookAt(position, target) });
+  /** Takes over a camera in motion, which then glides to a stop. The velocity is in units of 2^exponent a second. */
+  glide(orientation: Quat, velocity: Vec3, exponent: number): void {
+    this.halt(orientation);
+    const { logDistance } = this.at;
+    if (logDistance === -Infinity) return;
+    this.pace = logDistance;
+    const [x, y, z] = scale(rotate(conjugate(this.orientation), velocity), 2 ** (exponent - logDistance) / this.speed);
+    this.thrust = [x, y, -z];
+  }
+
+  haltLookingAt(target: Vec3): void {
+    this.halt(lookAt(this.at.position, target));
   }
 
   changeSpeed(notches: number): void {
     this.speed = clamp(this.speed * 1.18 ** notches, MIN_SPEED, MAX_SPEED);
   }
 
-  sense(probe: Probe, minDistance: number): void {
-    if (!Number.isFinite(probe.distance)) return;
-    this.probe = probe;
-    // A parameter change can close the shape around the camera. Back out, faster
-    // each time, until there is room again.
-    if (probe.distance < minDistance * 0.5) {
-      this.eject = this.eject === 0 ? minDistance : this.eject * 1.4;
-    } else {
-      this.eject = 0;
-    }
-  }
-
   /** Advances by `dt` seconds. Returns whether the camera moved. */
-  update(dt: number, input: FlightInput, around: Surroundings): boolean {
-    const before = this.position;
+  update(dt: number, input: FlightInput, limits: Limits): boolean {
     const facing = this.orientation;
 
     const [yaw, pitch] = input.look;
@@ -149,41 +154,95 @@ export class Flight {
     const strength = Math.min(1, length(input.move)) * (input.boost ? BOOST : 1);
     const wanted = scale(normalize(input.move, [0, 0, 0]), strength);
     this.thrust = [
-      approach(this.thrust[0], wanted[0], dt, 0.1),
-      approach(this.thrust[1], wanted[1], dt, 0.1),
-      approach(this.thrust[2], wanted[2], dt, 0.1),
+      approach(this.thrust[0], wanted[0], dt, 0.12),
+      approach(this.thrust[1], wanted[1], dt, 0.12),
+      approach(this.thrust[2], wanted[2], dt, 0.12),
     ];
     if (strength === 0 && length(this.thrust) < 0.01) this.thrust = [0, 0, 0];
 
-    this.travel(dt, around);
-    const moved = length(sub(this.position, before));
-    this.lastRate = dt > 0 ? moved / dt : 0;
-    return moved > 0 || this.orientation !== facing;
+    const moved = this.escape(dt, limits) || this.travel(dt, limits);
+    return moved || this.orientation !== facing;
   }
 
-  private travel(dt: number, around: Surroundings): void {
-    const { probe } = this;
-    if (!probe) return;
-    const { minDistance, maxRadius } = around;
+  /** Backs out of a shape that closed around the camera, or came too close while it moves. */
+  private escape(dt: number, limits: Limits): boolean {
+    const { at } = this;
+    if (at.logDistance === -Infinity) {
+      if (this.eject === null) {
+        this.eject = Math.max(this.lastLog - 1, -40);
+        this.wayOut = normalize(at.normal, normalize(at.position));
+      } else this.eject += 0.5;
+      at.move(this.wayOut, this.eject);
+      return true;
+    }
+    this.eject = null;
+    this.lastLog = at.logDistance;
+    if (at.logDistance >= limits.keepAway) return false;
+    const unit = Math.floor(limits.keepAway);
+    const missing = 2 ** (limits.keepAway - unit) - 2 ** (at.logDistance - unit);
+    at.move(scale(at.normal, missing * Math.min(1, 6 * dt)), unit);
+    return true;
+  }
 
-    if (this.eject > 0) {
-      const out = normalize(probe.normal, normalize(this.position));
-      this.position = add(this.position, scale(out, this.eject));
-      this.probe = null; // measure again before the next push
-      return;
+  private travel(dt: number, { maxRadius }: Limits): boolean {
+    const { at } = this;
+    this.follow(dt);
+    if (length(this.thrust) === 0 || this.pace === null) {
+      this.cruise = null;
+      return false;
+    }
+    const [right, up, forward] = this.thrust;
+    let heading = rotate(this.orientation, [right, up, -forward]);
+    // Out in the open the camera comes to a gentle stop instead of hitting an invisible wall.
+    const outward = normalize(at.position, [0, 0, 0]);
+    const leaving = dot(heading, outward);
+    if (leaving > 0) {
+      const room = clamp((maxRadius - length(at.position)) / (0.5 * maxRadius), 0, 1);
+      heading = add(heading, scale(outward, -leaving * (1 - room)));
     }
 
-    const distance = Math.max(probe.distance, minDistance);
-    this.cruise =
-      this.cruise === 0 ? distance : approach(this.cruise, distance, dt, distance < this.cruise ? 0.06 : 0.3);
-    if (length(this.thrust) === 0) return;
+    this.ahead.update(normalize(heading));
+    const daring = DARING * this.ahead.freedom;
+    this.daring = approach(this.daring, daring, dt, daring > this.daring ? SPEED_UP_SECONDS : SLOW_DOWN_SECONDS);
 
-    const [right, up, forward] = this.thrust;
-    const heading = rotate(this.orientation, [right, up, -forward]);
-    const step = scale(heading, this.speed * this.cruise * dt);
-    this.position = add(this.position, limitStep(step, this.position, probe, minDistance));
+    const rise = DOUBLINGS * clamp(this.speed * length(this.thrust), 1, 5) * dt;
+    this.cruise = Math.min(this.pace + this.daring, (this.cruise ?? this.pace) + rise);
 
-    const radius = length(this.position);
-    if (radius > maxRadius) this.position = scale(this.position, maxRadius / radius);
+    let moved = false;
+    let left = dt;
+    for (let i = 0; i < MAX_SUBSTEPS && left > 0; i++) {
+      const unit = Math.floor(at.logDistance);
+      const distance = 2 ** (at.logDistance - unit);
+      const rate = scale(heading, this.speed * 2 ** (this.cruise - unit));
+      // Short steps, so that each one can use a fresh distance.
+      const time = Math.min(left, i === MAX_SUBSTEPS - 1 ? left : (0.25 * distance) / Math.max(length(rate), 1e-9));
+      left -= time;
+      const step = limitStep(scale(rate, time), distance, at.normal);
+      if (!at.move(step, unit)) break;
+      this.ahead.moved(step, unit);
+      moved = true;
+    }
+
+    // Smaller shapes have less room around them.
+    const radius = length(at.position);
+    if (radius > maxRadius) at.move(scale(at.position, maxRadius / radius - 1), 0);
+    return moved;
+  }
+
+  /** Lets the pace glide towards the distance: a critically damped spring, on a log scale. */
+  private follow(dt: number): void {
+    const target = this.at.logDistance;
+    if (this.pace === null) {
+      this.pace = target;
+      this.paceRate = 0;
+      return;
+    }
+    // The faster the flight, the sooner the distance is out of date.
+    const omega = (2 / PACE_SECONDS) * Math.max(1, this.speed * 2 ** this.daring * length(this.thrust));
+    const gap = this.pace - target;
+    const drive = (this.paceRate + omega * gap) * dt;
+    const decay = Math.exp(-omega * dt);
+    this.paceRate = (this.paceRate - omega * drive) * decay;
+    this.pace = target + (gap + drive) * decay;
   }
 }

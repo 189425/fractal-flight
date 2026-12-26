@@ -3,8 +3,10 @@ export interface Strip {
   readonly y: number;
   readonly height: number;
   readonly jitter: readonly [number, number];
-  /** Blend weight that keeps a running average: 1, 1/2, 1/3... */
+  /** Blend weight for a running average that soon forgets the moving image it started from. */
   readonly weight: number;
+  /** The very first piece: the image has to be started. */
+  readonly first: boolean;
 }
 
 export const MAX_SAMPLES = 64;
@@ -79,7 +81,8 @@ export class Accumulator {
       y: this.row,
       height: this.affordableRows(this.row, canvasHeight),
       jitter: jitterFor(this.done),
-      weight: 1 / (this.done + 1),
+      weight: 2 / (this.done + 3),
+      first: this.done === 0 && this.row === 0,
     };
     this.row += strip.height;
     if (this.row >= canvasHeight) {

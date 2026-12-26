@@ -1,4 +1,5 @@
-import type { Pose } from '../camera/flight';
+import type { Quat, Vec3 } from '../camera/math';
+import type { Offset } from '../deep/location';
 import { defaults, findParam, sanitize, SCHEMA, type FractalId, type NumberId, type ParamId, type ParamValue, type ParamValues } from './schema';
 
 /** Swings a number parameter back and forth between two values. */
@@ -11,6 +12,13 @@ export interface Oscillation {
 }
 
 export const PERIOD = { min: 1, max: 120 } as const;
+
+export interface Pose {
+  readonly position: Vec3;
+  readonly orientation: Quat;
+  /** Ever smaller steps on from the position, for places too deep for its digits. */
+  readonly beyond?: readonly Offset[];
+}
 
 /** Everything a link or a preset describes. Parameters left out are at their defaults. */
 export interface Scene {

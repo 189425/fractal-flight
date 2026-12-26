@@ -45,6 +45,8 @@ export function normalizeQuat(q: Quat): Quat {
   return [q[0] / len, q[1] / len, q[2] / len, q[3] / len];
 }
 
+export const conjugate = (q: Quat): Quat => [-q[0], -q[1], -q[2], q[3]];
+
 export function rotate(q: Quat, v: Vec3): Vec3 {
   const u: Vec3 = [q[0], q[1], q[2]];
   const t = scale(cross(u, v), 2);

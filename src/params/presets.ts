@@ -1,6 +1,5 @@
-import type { Pose } from '../camera/flight';
 import { lookAt, type Vec3 } from '../camera/math';
-import type { Scene } from './store';
+import type { Pose, Scene } from './store';
 
 export interface Preset {
   readonly name: string;

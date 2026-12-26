@@ -9,7 +9,9 @@ interface Slot {
 }
 
 export interface Measurement {
-  readonly timestampWrites?: GPURenderPassTimestampWrites;
+  /** For the first and the last pass to time. */
+  readonly first?: GPURenderPassTimestampWrites;
+  readonly last?: GPURenderPassTimestampWrites;
   /** Call before encoder.finish(). */
   resolve(encoder: GPUCommandEncoder): void;
   /** Call after queue.submit(). Reports later, without blocking. */
@@ -17,7 +19,7 @@ export interface Measurement {
 }
 
 /**
- * GPU time of a render pass. Uses timestamp queries where the device has them,
+ * GPU time of a frame, from its first timed pass to its last. Uses timestamp queries where the device has them,
  * and otherwise the time until the queue drains, which reads a little high.
  */
 export class GpuTimer {
@@ -47,11 +49,8 @@ export class GpuTimer {
     if (!slot) return { resolve: () => {}, report: () => {} };
     slot.busy = true;
     return {
-      timestampWrites: {
-        querySet: queries,
-        beginningOfPassWriteIndex: index * 2,
-        endOfPassWriteIndex: index * 2 + 1,
-      },
+      first: { querySet: queries, beginningOfPassWriteIndex: index * 2 },
+      last: { querySet: queries, endOfPassWriteIndex: index * 2 + 1 },
       resolve: (encoder) => {
         encoder.resolveQuerySet(queries, index * 2, 2, slot.resolve, 0);
         encoder.copyBufferToBuffer(slot.resolve, 0, slot.read, 0, BYTES);

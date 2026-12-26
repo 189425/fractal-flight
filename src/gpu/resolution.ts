@@ -1,8 +1,8 @@
 import { clamp } from '../camera/math';
 
-export const MIN_SCALE = 0.2;
+export const MIN_SCALE = 0.15;
 
-/** Share of a display frame the image pass may use; the rest covers the probe, upscale and compositor. */
+/** Share of a display frame the GPU may use; the rest covers the browser's own drawing. */
 const BUDGET_SHARE = 0.75;
 
 /**
@@ -24,6 +24,8 @@ export class ResolutionController {
   private scale = CAUTIOUS;
   /** Highest scale known to be safe, for when auto resolution is off. */
   private ceiling = CAUTIOUS;
+  /** What the last few frames would have cost at scale 1. */
+  private readonly costs: number[] = [];
 
   /** Scale for the next frame. Quantized, so tiny corrections don't make the image crawl. */
   current(auto: boolean, max: number): number {
@@ -35,9 +37,14 @@ export class ResolutionController {
   report(gpuMs: number, renderedScale: number, targetFps: number, max: number): void {
     if (!(gpuMs > 0) || !Number.isFinite(gpuMs)) return;
     this.ceiling = clamp(renderedScale * Math.min(Math.sqrt(LONGEST_MS / gpuMs), CLIMB), MIN_SCALE, 1);
+    // Now and then a frame takes far longer because something else used the graphics
+    // card. The middle one of three leaves those out, so they don't blur the image.
+    this.costs.push(gpuMs / renderedScale ** 2);
+    if (this.costs.length > 3) this.costs.shift();
+    const cost = [...this.costs].sort((a, b) => a - b)[this.costs.length >> 1]!;
     const budget = (1000 / targetFps) * BUDGET_SHARE;
-    const load = gpuMs / budget;
-    const ideal = renderedScale / Math.sqrt(load);
+    const load = (cost * renderedScale ** 2) / budget;
+    const ideal = Math.sqrt(budget / cost);
     if (load > 1.6) {
       this.scale = Math.min(this.scale, ideal);
     } else if (load > 1.08) {
@@ -50,6 +57,7 @@ export class ResolutionController {
 
   /** The next frames have an unknown cost (new fractal, new device): start low and climb. */
   caution(): void {
+    this.costs.length = 0;
     this.scale = Math.min(this.scale, CAUTIOUS);
     this.ceiling = Math.min(this.ceiling, CAUTIOUS);
   }

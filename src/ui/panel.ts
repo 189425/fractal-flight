@@ -1,5 +1,5 @@
 import type { BindingApi, FolderApi } from '@tweakpane/core';
-import { Pane } from 'tweakpane';
+import { Pane, type ButtonApi } from 'tweakpane';
 import { clamp } from '../camera/math';
 import { FRACTAL_IDS, FRACTALS } from '../params/fractals';
 import { PRESETS } from '../params/presets';
@@ -9,6 +9,8 @@ import { PERIOD, type Oscillation, type ParamStore } from '../params/store';
 export interface PanelActions {
   chooseFractal(id: FractalId): void;
   choosePreset(index: number): void;
+  /** Starts the showcase flight of a preset, or of the fractal when that is null. Stops the one that is running. */
+  showcase(preset: number | null): void;
   resetParams(): void;
   resetView(): void;
   copyLink(): void;
@@ -30,6 +32,7 @@ export class Panel {
   private readonly shown: ParamValues;
   private readonly controls: { readonly param: ParamDef; readonly control: BindingApi }[] = [];
   private readonly animation: FolderApi;
+  private readonly tour: ButtonApi;
   private readonly picker: { param: NumberId } = { param: 'bulbPower' };
   private animationBlades: { dispose(): void }[] = [];
   private syncing = false;
@@ -61,12 +64,20 @@ export class Panel {
         .on('change', (e) => this.byUser(() => e.value >= 0 && actions.choosePreset(e.value)));
     }
 
+    this.tour = this.pane.addButton({ title: 'Showcase flight' });
+    this.tour.on('click', () => this.showcase());
+
     for (const [group, title] of GROUPS) {
       const folder = this.pane.addFolder({ title, expanded: group === 'shape' });
       for (const param of SCHEMA) {
         if (param.group !== group) continue;
         const control = folder.addBinding(this.shown, param.id, bindingOptions(param)) as BindingApi;
-        control.on('change', (e) => this.byUser(() => store.set(param.id, roundToStep(param, e.value))));
+        control.on('change', (e) =>
+          this.byUser(() => {
+            store.set(param.id, roundToStep(param, e.value));
+            if (param.id === 'endless') this.sync();
+          }),
+        );
         this.controls.push({ param, control });
       }
     }
@@ -77,6 +88,15 @@ export class Panel {
     this.pane.addButton({ title: 'Reset parameters' }).on('click', () => actions.resetParams());
     this.pane.addButton({ title: 'Fullscreen' }).on('click', () => actions.fullscreen());
     this.sync();
+  }
+
+  /** Starts the flight for what is chosen in the panel, or stops it. */
+  showcase(): void {
+    this.actions.showcase(this.head.preset >= 0 ? this.head.preset : null);
+  }
+
+  setTouring(on: boolean): void {
+    this.tour.title = on ? 'Stop the showcase' : 'Showcase flight';
   }
 
   /** Tweakpane also fires change events when values are refreshed from code. */
@@ -109,7 +129,10 @@ export class Panel {
 
     const running = new Set<string>(store.oscillations.map((o) => o.param));
     // A slider whose value is being driven would fight the animation.
-    for (const { param, control } of this.controls) control.disabled = running.has(param.id);
+    for (const { param, control } of this.controls) {
+      const unlimited = param.id.endsWith('Iterations') && store.values.endless;
+      control.disabled = running.has(param.id) || unlimited;
+    }
 
     const free = SCHEMA.filter(
       (p) => p.type === 'number' && !p.local && appliesTo(p, store.fractal) && !running.has(p.id),

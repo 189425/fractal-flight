@@ -16,7 +16,8 @@ export interface Readout {
   readonly scale: number;
   readonly samples: number;
   readonly maxSamples: number;
-  readonly distance: number | null;
+  /** log2 of the distance to the surface. */
+  readonly logDistance: number;
   readonly speed: number;
 }
 
@@ -30,20 +31,35 @@ const KEYS: readonly (readonly [string, string])[] = [
   ['F', 'fullscreen'],
   ['H', 'hide panels'],
   ['R', 'reset view'],
+  ['T', 'showcase flight'],
   ['Esc', 'free the pointer'],
 ];
 
 const REFRESH_MS = 200;
 
-function magnitude(n: number): string {
-  if (n === 0) return '0';
-  return Math.abs(n) >= 0.01 ? n.toFixed(3) : n.toExponential(1).replace('e-', ' × 10^-');
+const RAISED: Readonly<Record<string, string>> = {
+  '-': '⁻', 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹',
+};
+
+/** A length given as its base-2 logarithm, which may be far too small for a number. */
+export function magnitude(log2: number): string {
+  if (log2 === -Infinity) return '0';
+  const log10 = log2 * Math.LOG10E * Math.LN2;
+  if (log10 >= -2) return (10 ** log10).toFixed(3);
+  let power = Math.floor(log10);
+  let digits = (10 ** (log10 - power)).toFixed(1);
+  if (digits === '10.0') {
+    digits = '1.0';
+    power += 1;
+  }
+  return `${digits} × 10${[...String(power)].map((c) => RAISED[c]).join('')}`;
 }
 
 /** Frame timing and flight readout, plus the key legend. */
 export class Hud {
   private readonly cells = {} as Record<keyof typeof ROWS, HTMLElement>;
   private readonly note: HTMLElement;
+  private readonly progress: HTMLElement;
   private lastRefresh = -Infinity;
   private noteTimer = 0;
 
@@ -73,7 +89,9 @@ export class Hud {
     this.note = document.createElement('div');
     this.note.className = 'note';
     this.note.setAttribute('role', 'status');
-    parent.append(list, keys, this.note);
+    this.progress = document.createElement('div');
+    this.progress.className = 'progress';
+    parent.append(list, keys, this.note, this.progress);
   }
 
   /** Cheap to call every frame; the text changes a few times a second. */
@@ -87,14 +105,19 @@ export class Hud {
     this.cells.image.textContent = resting
       ? `${r.width} × ${r.height}, ${r.samples}/${r.maxSamples} samples`
       : `${r.width} × ${r.height}, ${Math.round(r.scale * 100)}%`;
-    this.cells.distance.textContent = r.distance === null ? 'measuring' : magnitude(Math.max(r.distance, 0));
+    this.cells.distance.textContent = magnitude(r.logDistance);
     this.cells.speed.textContent = `× ${r.speed.toFixed(2)}`;
   }
 
-  say(text: string): void {
+  /** How much of a showcase flight is over, 0 to 1. */
+  setProgress(share: number): void {
+    this.progress.style.transform = `scaleX(${share.toFixed(4)})`;
+  }
+
+  say(text: string, seconds = 2.2): void {
     this.note.textContent = text;
     this.note.classList.add('shown');
     window.clearTimeout(this.noteTimer);
-    this.noteTimer = window.setTimeout(() => this.note.classList.remove('shown'), 2200);
+    this.noteTimer = window.setTimeout(() => this.note.classList.remove('shown'), seconds * 1000);
   }
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { packUniforms, UNIFORMS, UNIFORMS_WGSL } from '../src/gpu/frame';
 import { layoutStruct, structSource, UniformWriter } from '../src/gpu/layout';
+import { fractalMap } from '../src/deep/maps';
 import { defaults, SCHEMA } from '../src/params/schema';
 
 const offset = (name: string): number | undefined => UNIFORMS.fields.get(name)?.offset;
@@ -81,9 +82,15 @@ describe('the frame uniforms', () => {
 
   it('packs values where the layout says', () => {
     const w = new UniformWriter(UNIFORMS);
+    const values = { ...defaults(), bulbPower: 7.25, bulbIterations: 11, shadows: true, palette: 'ember' };
     packUniforms(w, {
       fractal: 'mandelbulb',
-      values: { ...defaults(), bulbPower: 7.25, bulbIterations: 11, shadows: true, palette: 'ember' },
+      values,
+      map: fractalMap('mandelbulb', values),
+      unit: -400,
+      clearance: 1.5,
+      lastLevel: 90,
+      frame: 12,
       position: [1, 2, 3],
       orientation: [0, 0, 0, 1],
       width: 640,
@@ -101,7 +108,11 @@ describe('the frame uniforms', () => {
     expect(u32[at('bulbIterations')]).toBe(11);
     expect(u32[at('shadows')]).toBe(1);
     expect(u32[at('resting')]).toBe(1);
+    expect(f32[at('clearance')]).toBe(1.5);
+    expect(u32[at('lastLevel')]).toBe(90);
     expect(u32[at('palette')]).toBe(1);
-    expect(f32.every(Number.isFinite)).toBe(true);
+    for (const [name, field] of UNIFORMS.fields) {
+      if (field.type !== 'u32') expect(Number.isFinite(f32[at(name)]), name).toBe(true);
+    }
   });
 });

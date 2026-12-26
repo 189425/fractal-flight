@@ -78,6 +78,11 @@ body {
   opacity: 0.35;
 }
 
+/* During a showcase flight too, until it is wanted. */
+.touring .panel:not(:hover, :focus-within) {
+  opacity: 0.35;
+}
+
 /* Readout */
 
 .hud {
@@ -135,7 +140,27 @@ body {
   font-weight: 600;
 }
 
-.flying .keys {
+.flying .keys,
+.touring .keys {
+  opacity: 0;
+}
+
+/* Showcase flights: how far along, and a short fade in place of the jump to the start */
+
+.progress {
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--copper);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+#view {
+  transition: opacity 0.35s;
+}
+
+#view.dimmed {
   opacity: 0;
 }
 

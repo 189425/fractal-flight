@@ -100,6 +100,7 @@ const PARAMS = [
   { id: 'sierRotZ', label: 'Rotate Z', type: 'number', group: 'shape', fractal: 'sierpinski', min: -90, max: 90, step: 0.1, default: 0 },
 
   // Quality
+  { id: 'endless', label: 'Endless detail', type: 'bool', group: 'quality', default: true },
   { id: 'autoResolution', label: 'Auto resolution', type: 'bool', group: 'quality', local: true, default: true },
   { id: 'targetFps', label: 'Target fps', type: 'number', integer: true, group: 'quality', local: true, min: 30, max: 144, step: 1, default: 60 },
   { id: 'resolutionScale', label: 'Max resolution', type: 'number', group: 'quality', local: true, min: 0.2, max: 1, step: 0.01, default: 1 },
