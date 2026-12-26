@@ -11,8 +11,15 @@ export interface Strip {
 
 export const MAX_SAMPLES = 64;
 
-/** How long the view must rest before full-resolution work starts. */
-const SETTLE_SECONDS = 0.12;
+/**
+ * Samples per screen pixel to gather in the moving image once the view rests. That
+ * sharpens all of it from the first frame on, while the still image shows nothing
+ * until its first sample is complete.
+ */
+const REFINED = 1.5;
+/** Frames to spend on that. Short pauses don't start the still image. */
+const FEWEST_FRAMES = 8;
+const MOST_FRAMES = 40;
 
 /** GPU time to spend per frame on the still image, so the UI and the next move stay responsive. */
 const STRIP_BUDGET_MS = 10;
@@ -23,7 +30,7 @@ const MIN_ROWS = 8;
 const BANDS = 64;
 
 /** Still frames trace finer shadows than the moving frames that the first guess comes from. */
-const STILL_COST = 2.2;
+const STILL_COST = 1.6;
 
 function halton(index: number, base: number): number {
   let f = 1;
@@ -46,7 +53,8 @@ export function jitterFor(sample: number): readonly [number, number] {
  * A sample may cost far more than a frame, so it is drawn in horizontal strips.
  */
 export class Accumulator {
-  private rested = 0;
+  private frames = 0;
+  private refined = 0;
   private row = 0;
   private done = 0;
   /** Measured milliseconds per row in each band; 0 where nothing was measured yet. */
@@ -66,17 +74,28 @@ export class Accumulator {
 
   /** Call whenever the camera, a parameter or the canvas changes. */
   reset(): void {
-    this.rested = 0;
+    this.frames = 0;
+    this.refined = 0;
     this.row = 0;
     this.done = 0;
     this.measured.fill(0);
     this.guess = this.initialGuess;
   }
 
-  /** The next strip to draw, or null while settling and once finished. */
-  next(dt: number, canvasHeight: number): Strip | null {
-    this.rested += dt;
-    if (this.rested < SETTLE_SECONDS || this.finished) return null;
+  /**
+   * Counts the frames that go on refining the moving image at this scale, from 1.
+   * Returns 0 when it is time for the still image.
+   */
+  refine(scale: number): number {
+    const enough = this.frames >= FEWEST_FRAMES && this.refined >= REFINED;
+    if (enough || this.frames >= MOST_FRAMES) return 0;
+    this.refined += scale * scale;
+    return ++this.frames;
+  }
+
+  /** The next strip to draw, or null once finished. */
+  next(canvasHeight: number): Strip | null {
+    if (this.finished) return null;
     const strip: Strip = {
       y: this.row,
       height: this.affordableRows(this.row, canvasHeight),

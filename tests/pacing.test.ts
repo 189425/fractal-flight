@@ -94,39 +94,54 @@ describe('dynamic resolution', () => {
 describe('still image', () => {
   const HEIGHT = 1000;
 
-  it('waits for the view to settle', () => {
+  /** Frames that refine the moving image before the still one starts. */
+  const refining = (a: Accumulator, scale: number): number[] => {
+    const frames: number[] = [];
+    for (let n = a.refine(scale); n > 0 && frames.length < 1000; n = a.refine(scale)) frames.push(n);
+    return frames;
+  };
+
+  it('refines the moving image from the first frame at rest', () => {
+    for (const scale of [MIN_SCALE, 0.25, 0.5, 1]) {
+      const frames = refining(new Accumulator(), scale);
+      expect(frames, `${scale}`).toEqual(frames.map((_, i) => i + 1));
+      // Long enough that a short pause doesn't start the still image, and never long.
+      expect(frames.length, `${scale}`).toBeGreaterThanOrEqual(8);
+      expect(frames.length, `${scale}`).toBeLessThanOrEqual(40);
+      if (frames.length < 40) expect(frames.length * scale ** 2, `${scale}`).toBeGreaterThanOrEqual(1.5);
+    }
+  });
+
+  it('refines again after every movement', () => {
     const a = new Accumulator();
-    expect(a.next(0.05, HEIGHT)).toBeNull();
-    expect(a.next(0.05, HEIGHT)).toBeNull();
-    expect(a.next(0.05, HEIGHT)).not.toBeNull();
+    const frames = refining(a, 0.4);
+    expect(a.refine(0.4)).toBe(0);
+    a.reset();
+    expect(refining(a, 0.4)).toEqual(frames);
   });
 
   it('covers every row of every sample exactly once, then stops', () => {
     const a = new Accumulator();
-    a.next(1, HEIGHT);
-    a.reset();
     const rows = Array.from({ length: MAX_SAMPLES }, () => new Uint8Array(HEIGHT));
     let guard = 0;
     while (!a.finished && guard++ < 1e5) {
       const sample = a.samples;
-      const strip = a.next(1, HEIGHT);
+      const strip = a.next(HEIGHT);
       if (!strip) continue;
       expect(strip.first).toBe(sample === 0 && strip.y === 0);
       for (let y = strip.y; y < strip.y + strip.height; y++) rows[sample]![y]!++;
       a.report(3 + (sample % 5) * 7, strip, HEIGHT);
     }
     expect(rows.every((r) => r.every((n) => n === 1))).toBe(true);
-    expect(a.next(1, HEIGHT)).toBeNull();
+    expect(a.next(HEIGHT)).toBeNull();
   });
 
   it('forgets the moving image it starts from, and weighs the rest about evenly', () => {
     const a = new Accumulator();
-    a.next(1, HEIGHT);
-    a.reset();
     const shares: number[] = [];
     let start = 1;
     while (!a.finished) {
-      const strip = a.next(1, HEIGHT);
+      const strip = a.next(HEIGHT);
       if (!strip || strip.y > 0) continue;
       start *= 1 - strip.weight;
       shares.forEach((s, i) => (shares[i] = s * (1 - strip.weight)));
@@ -145,12 +160,12 @@ describe('still image', () => {
       return ms;
     };
     const a = new Accumulator();
-    a.estimate(0.12 / 1920 / 2.2, 1920);
+    a.estimate(0.12 / 1920 / 1.6, 1920);
     a.reset();
     let worst = 0;
     while (a.samples < 6) {
       const settled = a.samples >= 2;
-      const strip = a.next(1, HEIGHT);
+      const strip = a.next(HEIGHT);
       if (!strip) continue;
       const ms = cost(strip.y, strip.height);
       if (settled) worst = Math.max(worst, ms);

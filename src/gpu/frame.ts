@@ -27,6 +27,7 @@ const HEADER: readonly Field[] = [
   { name: 'lastLevel', type: 'u32' },
   { name: 'levelCap', type: 'u32' },
   { name: 'frame', type: 'u32' },
+  { name: 'footprint', type: 'f32' },
   { name: 'jitter', type: 'vec2f' },
   { name: 'resolution', type: 'vec2f' },
   { name: 'iterRot', type: 'mat3x3f' },
@@ -59,6 +60,8 @@ export interface View {
   readonly lastLevel: number;
   readonly width: number;
   readonly height: number;
+  /** Height of the picture on screen. Detail is sized for its pixels, however few are drawn at a time. */
+  readonly screenHeight: number;
   /** Whether this belongs to the still image, which can afford finer work. */
   readonly resting: boolean;
   /** Sub-pixel offset of this sample, in pixels. */
@@ -78,6 +81,7 @@ export function packUniforms(out: UniformWriter, view: View): void {
   out.vector('cameraForward', rotate(orientation, [0, 0, -1]));
   out.number('tanHalfFov', tanHalfFov);
   out.number('pixelSize', (2 * tanHalfFov) / height);
+  out.number('footprint', (2 * tanHalfFov) / view.screenHeight);
   out.number('unit', 2 ** view.unit);
   out.number('perWorld', 2 ** Math.min(-view.unit, 100));
   out.number('clearance', view.clearance);

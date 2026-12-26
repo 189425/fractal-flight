@@ -2,9 +2,10 @@
 //
 // While moving, each frame is drawn at a lower resolution, a fraction of a
 // pixel off from the one before. Every screen pixel looks up where its surface
-// was in the previous picture and blends the new samples in. That gives a
-// sharp, steady image from few samples, and takes the shimmer out of detail
-// smaller than a pixel. It then encodes the result for the display.
+// was in the previous picture and blends the new samples in. Each one counts by
+// how close it landed, measured in pixels of the screen, so detail finer than the
+// frames drawn builds up within a few of them. The picture's alpha holds how much
+// each pixel has seen. It then encodes the result for the display.
 
 // The Blend struct is generated from gpu/blend.ts.
 
@@ -57,6 +58,24 @@ fn encode(c: vec3f) -> vec3f {
   return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
 }
 
+/// How sharply samples count: in rendered pixels to fill in new surfaces, in pixels
+/// of the screen for the picture itself.
+const SOFT = 2.3;
+const SHARP = 1.4;
+/// What a pixel sees per frame at full resolution.
+const SEEN = 3.14159 / SHARP;
+/// Weight of the soft guess where nothing has been seen yet.
+const GUESS = 0.2;
+/// What a finished still image counts for when the view starts to move.
+const FINISHED = 16.0;
+
+/// How much of what a pixel saw it keeps while the view moves. More is steadier,
+/// but smears where the old picture no longer fits.
+fn memory(scale: f32) -> f32 {
+  let share = mix(0.025, 0.14, scale); // of the newest frame
+  return SEEN * scale * scale * (1.0 - share) / share;
+}
+
 struct Output {
   @location(0) screen: vec4f,
   @location(1) kept: vec4f,
@@ -81,19 +100,22 @@ fn fs(@builtin(position) frag: vec4f) -> Output {
   var mean = vec3f(0.0);
   var square = vec3f(0.0);
   var closest = 0.0;
-  var best = 0.0;
+  var sharp = vec3f(0.0);
+  var landed = 0.0;
   for (var y = -1; y <= 1; y++) {
     for (var x = -1; x <= 1; x++) {
       let cell = clamp(nearest + vec2f(f32(x), f32(y)), vec2f(0.0), b.source - 1.0);
       let texel = textureLoad(image, vec2u(cell), 0);
       let color = toYcc(texel.rgb);
       let away = cell + 0.5 + b.jitter - at;
-      let w = exp(-2.3 * dot(away, away));
+      let w = exp(-SOFT * dot(away, away));
+      let close = exp(-SHARP * dot(away / scale, away / scale));
       // Wider, but still fading towards the edge, so the limits below change smoothly across the screen.
       let wide = exp(-0.8 * dot(away, away));
       sum += color * w;
       weights += w;
-      best = max(best, w);
+      sharp += color * close;
+      landed += close;
       spreads += wide;
       mean += color * wide;
       square += color * color * wide;
@@ -113,19 +135,26 @@ fn fs(@builtin(position) frag: vec4f) -> Output {
   let oldAt = (oldNdc * b.canvas.y + b.canvas) * 0.5;
   let seen = depth > 0.0 && all(oldAt > vec2f(0.0)) && all(oldAt < b.canvas);
 
-  var color = fresh;
-  if (seen && b.history > 0.0) {
+  var past = vec3f(0.0);
+  var known = 0.0;
+  if (b.rested > 0.0) {
+    // Nothing moves, so what was seen stays right. Only the first frame forgets a
+    // part, because the picture was a little smeared by the way here.
+    let kept = textureLoad(last, vec2u(frag.xy), 0);
+    past = toYcc(kept.rgb);
+    known = min(kept.a, select(1e3, 0.5 * memory(scale.y), b.rested < 1.5));
+  } else if (seen && b.history > 0.0) {
     // The old color may be out of date; keep it within what the new samples allow.
     let kept = toYcc(sampleLast(oldAt));
     let low = min(mean - 1.25 * spread, fresh);
     let high = max(mean + 1.25 * spread, fresh);
-    let bounded = clamp(kept, low, high);
-    // Fewer rendered pixels per screen pixel means each new sample says less about this one.
-    let trust = mix(0.05, 0.14, clamp(scale.x, 0.0, 1.0)) * best;
-    color = mix(bounded, fresh, max(trust, 0.015));
+    past = clamp(kept, low, high);
+    known = min(textureSampleLevel(last, bilinear, oldAt / b.canvas, 0.0).a, memory(scale.y));
   }
-  let rgb = max(toRgb(color), vec3f(0.0));
-  return Output(finish(rgb, frag.xy), vec4f(rgb, 1.0));
+  let guess = GUESS * exp(-4.0 * known);
+  let total = known + landed + guess;
+  let rgb = max(toRgb((past * known + sharp + fresh * guess) / total), vec3f(0.0));
+  return Output(finish(rgb, frag.xy), vec4f(rgb, total));
 }
 
 // Shows a finished picture, fading from the moving image to the still one.
@@ -142,5 +171,5 @@ fn show(@builtin(position) frag: vec4f) -> @location(0) vec4f {
 fn copy(@builtin(position) frag: vec4f) -> @location(0) vec4f {
   let still = textureLoad(image, vec2u(frag.xy), 0).rgb;
   let moving = textureLoad(last, vec2u(frag.xy), 0).rgb;
-  return vec4f(mix(moving, still, b.still), 1.0);
+  return vec4f(mix(moving, still, b.still), FINISHED);
 }

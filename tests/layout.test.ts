@@ -95,6 +95,7 @@ describe('the frame uniforms', () => {
       orientation: [0, 0, 0, 1],
       width: 640,
       height: 360,
+      screenHeight: 1440,
       resting: true,
       jitter: [0.25, -0.25],
     });
@@ -109,6 +110,8 @@ describe('the frame uniforms', () => {
     expect(u32[at('shadows')]).toBe(1);
     expect(u32[at('resting')]).toBe(1);
     expect(f32[at('clearance')]).toBe(1.5);
+    // Detail is sized for the screen, not for the fewer pixels that a moving frame draws.
+    expect(f32[at('pixelSize')]! / f32[at('footprint')]!).toBeCloseTo(4);
     expect(u32[at('lastLevel')]).toBe(90);
     expect(u32[at('palette')]).toBe(1);
     for (const [name, field] of UNIFORMS.fields) {

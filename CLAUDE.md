@@ -33,7 +33,7 @@ src/
     layout.ts        WGSL struct offsets and packing
     blend.ts         uniforms of the temporal pass
     resolution.ts    dynamic resolution
-    accumulator.ts   schedules the still image: strips and jittered samples
+    accumulator.ts   schedules what happens at rest: refining, then the still image
     timer.ts         GPU time of a frame
   deep/              everything that needs double precision, on the CPU
     steps.ts         the pieces a formula is made of: folds, scalings, powers
@@ -54,12 +54,12 @@ tools/flights/       plans the showcase flights; not part of the site
 Rendering
 Sphere-trace a distance estimator (DE) in the fragment shader.
 Fractals: Mandelbulb first, then Mandelbox, Menger sponge, quaternion Julia, Sierpinski (KIFS).
-Hit threshold scales with distance from the camera (about one pixel's footprint), so detail grows as you approach and distant noise stays low.
+Hit threshold scales with distance from the camera (about the footprint of one pixel on screen), so detail grows as you approach and distant noise stays low. Never size it for the internal resolution: that melts the detail away in every moving frame and fills in dark gaps, so the picture gets brighter.
 Shading: normals from DE gradient, ambient occlusion from a few distances along the normal, orbit-trap coloring, fog. Soft shadows are a toggle. Occlusion must not come from the step count: that changes from frame to frame and makes the light flicker.
 Lighting reaches no further than a few times the distance to what it lights, so it looks alike at every scale and never pops.
 March and light in separate passes. In one shader, neighboring pixels that finish at different times made lighting about eight times slower.
-Render at a variable internal resolution and upscale by blending with the frames before. Adjust it automatically to hold 60 fps.
-When the camera and parameters are still, accumulate jittered frames for anti-aliasing. Reset on any change.
+Render at a variable internal resolution and upscale by blending with the frames before. Adjust it automatically to hold 60 fps. Samples count by how close they land in screen pixels, and the picture's alpha keeps how much each pixel has seen.
+When the camera and parameters are still, first go on with moving frames, which sharpen the whole picture from the first one on, then accumulate jittered full-resolution frames for anti-aliasing. Reset on any change.
 Flight
 Mouse look with pointer lock. WASD to move, Space/C up and down, Q/E roll, Shift boost, scroll for speed.
 F toggles fullscreen, H hides the UI, R resets the view. Do not bind Ctrl (Ctrl+W closes the tab).

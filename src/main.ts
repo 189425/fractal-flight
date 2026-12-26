@@ -27,7 +27,7 @@ const LINK_DELAY_MS = 800;
 /** The still image takes over from the moving one in this time. */
 const FADE_SECONDS = 0.3;
 /** Moving frames repeat their sub-pixel offsets after this many. */
-const JITTER_CYCLE = 32;
+const JITTER_CYCLE = 256;
 /** Distance to keep from a shape that is itself in motion, relative to its size. */
 const BREATHING_ROOM = 2e-3;
 /** Time to fade out before a showcase flight that starts somewhere else. Matches style.css. */
@@ -390,7 +390,9 @@ class App {
       accumulator.reset();
       this.stale = !this.drawMoving(this.renderer, values);
     } else {
-      this.drawStill(this.renderer, values, dt);
+      const rested = accumulator.refine(this.shown.scale);
+      if (rested > 0) this.drawMoving(this.renderer, values, rested);
+      else this.drawStill(this.renderer, values, dt);
     }
 
     this.hud.update(now, () => ({
@@ -435,14 +437,15 @@ class App {
       lastLevel: orbit.last,
       width: size[0],
       height: size[1],
+      screenHeight: this.canvas.height,
       resting,
       jitter,
       frame: this.frame++,
     };
   }
 
-  /** One frame at the internal resolution that fits the time budget. */
-  private drawMoving(renderer: Renderer, values: ParamValues): boolean {
+  /** One frame at the internal resolution that fits the time budget. `rested` counts those since the view stopped. */
+  private drawMoving(renderer: Renderer, values: ParamValues, rested = 0): boolean {
     const [canvasWidth, canvasHeight] = this.fitCanvas(renderer);
     const { autoResolution, resolutionScale, targetFps } = this.store.values;
     const scale = this.resolution.current(autoResolution, resolutionScale);
@@ -454,6 +457,7 @@ class App {
       view,
       orbit: this.location.orbit,
       moved: this.location.takeMoved(view.unit),
+      rested,
       still: 0,
       onGpuTime: (ms) => {
         this.gpuMs = ms;
@@ -469,13 +473,14 @@ class App {
   /** The view is at rest: add to the full-resolution, anti-aliased image. */
   private drawStill(renderer: Renderer, values: ParamValues, dt: number): void {
     const { width, height } = this.canvas;
-    const strip = this.accumulator.next(dt, height);
+    const strip = this.accumulator.next(height);
     if (!strip) return;
     if (this.accumulator.samples > 0) this.fade = Math.min(1, this.fade + dt / FADE_SECONDS);
     renderer.render({
       view: this.view(values, [width, height], true, strip.jitter),
       orbit: this.location.orbit,
       moved: null,
+      rested: 0,
       strip,
       still: this.fade,
       onGpuTime: (ms) => {

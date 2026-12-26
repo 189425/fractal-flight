@@ -26,9 +26,10 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
-// Surface threshold at distance t: about one pixel's footprint.
+// Surface threshold at distance t: about the footprint of a pixel on screen. Moving
+// frames draw fewer pixels, but land on others each time, so their detail adds up.
 fn threshold(t: f32) -> f32 {
-  return u.pixelSize * u.detail * t;
+  return u.footprint * u.detail * t;
 }
 
 struct Trace {
@@ -45,7 +46,7 @@ fn follow(rd: vec3f, near: f32, far: f32, reach: f32, halo: f32) -> Trace {
   // Strides adapt to how the distance has been changing along the ray: parallel to
   // a wall, twice the distance is free (Balint and Valasek, auto-relaxed sphere tracing).
   heading = rd;
-  let ease = select(0.05, 0.0, u.resting != 0u);
+  let ease = select(0.01, 0.0, u.resting != 0u);
   var t = near;
   var free = 0.0; // radius known to be empty around t
   var stride = 0.0;
@@ -102,7 +103,7 @@ fn grain(pixel: vec2f) -> f32 {
 /// Light left over from the sun. Blockers further away than the camera fade out.
 fn shadow(x: vec3f, l: vec3f, t: f32, eps: f32, noise: f32) -> f32 {
   let reach = 1.5 * t;
-  let steps = select(14u, SHADOW_STEP_CAP, u.resting != 0u);
+  let steps = select(24u, SHADOW_STEP_CAP, u.resting != 0u);
   let start = 3.0 * eps;
   // Strides that arrive at the far end in the steps there are, if nothing is in the way.
   let growth = pow(reach / start, 1.0 / f32(steps)) - 1.0;

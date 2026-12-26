@@ -12,6 +12,7 @@ const FIELDS: readonly Field[] = [
   { name: 'history', type: 'f32' }, // 0 right after a jump, when the last picture shows something else
   { name: 'up', type: 'vec3f' },
   { name: 'still', type: 'f32' }, // share of the still image in what is shown
+  { name: 'rested', type: 'f32' }, // frames drawn since the view came to rest; 0 while it moves
   { name: 'forward', type: 'vec3f' },
   { name: 'oldRight', type: 'vec3f' },
   { name: 'oldUp', type: 'vec3f' },
@@ -31,6 +32,7 @@ export interface BlendView {
   readonly old: { readonly orientation: Quat; readonly fov: number } | null;
   readonly moved: Vec3;
   readonly still: number;
+  readonly rested: number;
 }
 
 export function packBlend(out: UniformWriter, v: BlendView): void {
@@ -49,4 +51,5 @@ export function packBlend(out: UniformWriter, v: BlendView): void {
   out.vector('moved', v.moved);
   out.number('history', v.old ? 1 : 0);
   out.number('still', v.still);
+  out.number('rested', v.rested);
 }

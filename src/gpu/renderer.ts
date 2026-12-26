@@ -72,6 +72,8 @@ export interface FrameJob {
   readonly moved: Vec3 | null;
   /** Absent for a moving frame; otherwise the piece of the still image to add. */
   readonly strip?: Strip;
+  /** Frames drawn like moving ones since the view came to rest, this one included; 0 while it moves. */
+  readonly rested: number;
   /** Share of the still image in what is shown, 0 to 1. */
   readonly still: number;
   readonly onGpuTime: (ms: number) => void;
@@ -416,6 +418,7 @@ export class Renderer {
       moved: job.moved ?? [0, 0, 0],
       // Leaving the still image, the copy above needs the mix that was on screen.
       still: strip ? job.still : this.shownStill,
+      rested: job.rested,
     });
     device.queue.writeBuffer(this.blendUniforms, 0, this.blendWriter.buffer);
 
