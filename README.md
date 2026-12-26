@@ -2,15 +2,17 @@
 
 Fly through 3D fractals in real time, in your browser. Everything is drawn on your own graphics card with WebGPU, and you can change the shapes while you fly.
 
-**[Try it live](https://189425.github.io/fractal-flight/)** (needs a browser with WebGPU)
+### [Open Fractal Flight](https://189425.github.io/fractal-flight/)
 
-![The inside of a Mandelbox, like a glowing red and gold city](docs/images/circuit-city.jpg)
+There is nothing to install. You need a current version of Chrome, Edge, Safari or Firefox with WebGPU, plus a mouse and keyboard to fly. It has been tested in Chrome on Windows, and a dedicated graphics card helps a lot.
+
+[![The inside of a Mandelbox, like a glowing red and gold city](docs/images/circuit-city.jpg)](https://189425.github.io/fractal-flight/)
 
 - **Five fractals**, each with its own controls, and 12 presets to start from.
 - **Zoom without a fixed limit.** Detail keeps appearing as you get closer.
 - **Showcase flights** of two minutes for every fractal and preset, for when you'd rather watch.
 - **Smooth by design.** The resolution adjusts itself to hold 60 fps, and the picture sharpens as soon as you stop.
-- **Private and offline.** There is no server, and the built page makes no network requests once it has loaded.
+- **Runs on your machine.** Once the page has loaded, it makes no network requests at all.
 
 ## The fractals
 
@@ -22,23 +24,6 @@ Fly through 3D fractals in real time, in your browser. Everything is drawn on yo
 | **Quaternion Julia** | **Sierpinski** | **Menger, rotated in every step** |
 
 All pictures on this page are screenshots of the site.
-
-## Run it
-
-You need [Node.js](https://nodejs.org) 22.12 or newer, and a browser with WebGPU: a current version of Chrome, Edge, Safari or Firefox. It has been tested in Chrome on Windows. A dedicated graphics card helps a lot.
-
-```sh
-git clone https://github.com/189425/fractal-flight.git
-cd fractal-flight
-npm install
-npm run dev
-```
-
-Then open <http://localhost:5173>.
-
-To put it on a website, run `npm run build` and upload the `dist` folder to any static host. The page has to be served over https, because browsers only allow WebGPU on secure pages and on localhost.
-
-The live version is served from the `gh-pages` branch, which holds a copy of `dist`.
 
 ## Controls
 
@@ -84,6 +69,17 @@ Zooming has been measured in the browser down to a distance of 10⁻⁶⁰, and 
 
 ## Development
 
+You only need this to change the code. It takes [Node.js](https://nodejs.org) 22.12 or newer.
+
+```sh
+git clone https://github.com/189425/fractal-flight.git
+cd fractal-flight
+npm install
+npm run dev
+```
+
+Then open <http://localhost:5173>.
+
 | Command | What it does |
 |---|---|
 | `npm run dev` | Development server on port 5173 |
@@ -108,5 +104,6 @@ tools/        the planner for the showcase flights
 - **A new control** is one entry in `src/params/schema.ts` plus its use in the shader. The panel, links and presets pick it up from there.
 - **A fractal's formula exists twice:** in `src/deep/maps.ts` for the CPU and in `src/shaders/fractals/` for the graphics card. Change both together.
 - **After changing a formula, its defaults or a preset**, run `npm run flights`. The tests check that every flight keeps clear of the surface.
+- **The live site** is served from the `gh-pages` branch, which holds a copy of `dist/`. It doesn't update by itself.
 
 Built with [Vite](https://vite.dev), [Tweakpane](https://tweakpane.github.io/docs/) and [Vitest](https://vitest.dev).
