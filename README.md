@@ -2,6 +2,8 @@
 
 Fly through 3D fractals in real time, in your browser. Everything is drawn on your own graphics card with WebGPU, and you can change the shapes while you fly.
 
+**[Try it live](https://189425.github.io/fractal-flight/)** (needs a browser with WebGPU)
+
 ![The inside of a Mandelbox, like a glowing red and gold city](docs/images/circuit-city.jpg)
 
 - **Five fractals**, each with its own controls, and 12 presets to start from.
@@ -35,6 +37,8 @@ npm run dev
 Then open <http://localhost:5173>.
 
 To put it on a website, run `npm run build` and upload the `dist` folder to any static host. The page has to be served over https, because browsers only allow WebGPU on secure pages and on localhost.
+
+The live version is served from the `gh-pages` branch, which holds a copy of `dist`.
 
 ## Controls
 
