@@ -14,7 +14,7 @@ fn iterate(p: vec3f, seed: f32, limit: f32, z: ptr<function, vec4f>, grow: ptr<f
   keep(trap, vec4f(abs(folded), r2), *grow, limit);
   let k = fixed2 / clamp(r2, inner, max(fixed2, inner));
   let s = stretch();
-  *z = vec4f(u.iterRot * (folded * k) * s + p, 0.0);
+  *z = vec4f(turn(folded * k) * s + p, 0.0);
   *grow = *grow * k * abs(s) + seed;
 }
 
@@ -38,7 +38,7 @@ fn nudge(z: vec4f, margin0: vec4f, margin1: vec4f, q: vec3f, limit: f32, near: p
   let k = fixed2 / (c + scale * change);
   d = d * k - folded * (k * change / c);
   let s = stretch();
-  (*near).d = vec4f(u.iterRot * d * s + q * (*near).seed, 0.0);
+  (*near).d = vec4f(turn(d) * s + q * (*near).seed, 0.0);
   (*near).grow = (*near).grow * k * abs(s) + (*near).seed;
 }
 

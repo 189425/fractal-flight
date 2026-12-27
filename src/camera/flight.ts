@@ -50,8 +50,8 @@ export interface Limits {
   readonly keepAway: number;
 }
 
-const BOOST = 3.5;
-const ROLL_RATE = 1.4; // radians per second
+export const BOOST = 3.5;
+export const ROLL_RATE = 1.4; // radians per second
 const MIN_SPEED = 0.05;
 const MAX_SPEED = 12;
 /** Seconds over which the pace follows the distance, so passing thin features doesn't jerk. */

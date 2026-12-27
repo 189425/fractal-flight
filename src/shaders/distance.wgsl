@@ -106,6 +106,16 @@ fn keep(trap: ptr<function, vec4f>, reading: vec4f, grow: f32, limit: f32) {
   *trap = min(*trap, reading + TRAP_FADE * max(age - TRAP_AGE, 0.0) + 0.4 * max(1.5 - age, 0.0));
 }
 
+/// Whether the fractal's own rotation is in use. Most are drawn without, and do without its cost.
+override TURNED: bool = true;
+
+fn turn(z: vec3f) -> vec3f {
+  if (TURNED) {
+    return u.iterRot * z;
+  }
+  return z;
+}
+
 fn map(x: vec3f, trap: ptr<function, vec4f>) -> f32 {
   let band = clamp(exponentOf(length(x)), FIRST_BAND, LAST_BAND);
   let unit = powerOfTwo(band);

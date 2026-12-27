@@ -25,6 +25,8 @@ export interface FractalMap {
   readonly conformal: boolean;
   /** Only plane folds, whose repeats at the next iteration are redundant. */
   readonly mirrored: boolean;
+  /** The fractal's own rotation is in use. */
+  readonly turned: boolean;
   /** An offset larger than this share of |z| can simply be added to it. */
   readonly plain: number;
   /** Distance to the shape that the iteration started from, before dividing by the growth. */
@@ -47,8 +49,8 @@ const KEPT = { axes: [0, 1, 2, -1], fourth: 0, constant: [0, 0, 0] as Vec3, foll
 
 export function fractalMap(fractal: FractalId, v: ParamValues): FractalMap {
   const [rx, ry, rz] = FRACTALS[fractal].rotation ?? [];
-  const turned = rx && ry && rz && (v[rx] !== 0 || v[ry] !== 0 || v[rz] !== 0);
-  const turn: Step[] = turned ? [new Rotate(eulerColumns(v[rx], v[ry], v[rz]))] : [];
+  const turn: Step[] = rx && ry && rz && (v[rx] || v[ry] || v[rz]) ? [new Rotate(eulerColumns(v[rx], v[ry], v[rz]))] : [];
+  const turned = turn.length > 0;
   const cap = (iterations: number): number => (v.endless ? Infinity : iterations);
 
   switch (fractal) {
@@ -56,6 +58,7 @@ export function fractalMap(fractal: FractalId, v: ParamValues): FractalMap {
       const steps = [...turn, new SphericalPower(v.bulbPower, (v.bulbTheta * Math.PI) / 180, (v.bulbPhi * Math.PI) / 180)];
       return {
         ...KEPT,
+        turned,
         steps,
         margins: 0,
         axes: [0, 2, 1, -1], // the bulb's pole is z; the world's up is y
@@ -75,6 +78,7 @@ export function fractalMap(fractal: FractalId, v: ParamValues): FractalMap {
       const steps = [new QuaternionSquare([v.juliaX, v.juliaY, v.juliaZ, v.juliaW])];
       return {
         ...KEPT,
+        turned,
         steps,
         margins: 0,
         fourth: v.juliaSlice,
@@ -99,6 +103,7 @@ export function fractalMap(fractal: FractalId, v: ParamValues): FractalMap {
       ];
       return {
         ...KEPT,
+        turned,
         steps,
         margins: 8,
         follow: 1,
@@ -129,6 +134,7 @@ export function fractalMap(fractal: FractalId, v: ParamValues): FractalMap {
       const outside = (z: Float64Array): number[] => corner.map((c, i) => Math.abs(z[i]!) - c);
       return {
         ...KEPT,
+        turned,
         steps: [...folds, new Scale(s, shift), new Mirror(0, 0, 1, -0.5 * shift[2]!)],
         margins: 7,
         trapAfter: folds.length,
@@ -163,6 +169,7 @@ export function fractalMap(fractal: FractalId, v: ParamValues): FractalMap {
       const height = (z: Float64Array, f: readonly number[]): number => f[0]! * z[0]! + f[1]! * z[1]! + f[2]! * z[2]!;
       return {
         ...KEPT,
+        turned,
         steps: [...folds, new Scale(s, shift)],
         margins: 3,
         trapAfter: folds.length,

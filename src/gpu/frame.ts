@@ -1,4 +1,5 @@
 import { eulerColumns, radians, rotate, type Quat, type Vec3 } from '../camera/math';
+import type { Location } from '../deep/location';
 import type { FractalMap } from '../deep/maps';
 import { FRACTALS } from '../params/fractals';
 import { findPalette, linearRgb, STOPS } from '../params/palettes';
@@ -68,6 +69,15 @@ export interface View {
   readonly jitter: readonly [number, number];
   /** Counts up, so that noise differs from frame to frame. */
   readonly frame: number;
+}
+
+/** Fills in what follows from where the camera is. */
+export function viewFrom(
+  { logDistance, orbit, position }: Location,
+  unit: number,
+  rest: Omit<View, 'position' | 'unit' | 'clearance' | 'lastLevel'>,
+): View {
+  return { ...rest, position, unit, clearance: 2 ** (logDistance - unit), lastLevel: orbit.last };
 }
 
 export function packUniforms(out: UniformWriter, view: View): void {

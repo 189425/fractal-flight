@@ -34,7 +34,7 @@ fn iterate(p: vec3f, seed: f32, limit: f32, zp: ptr<function, vec4f>, grow: ptr<
   let n = u.bulbPower;
   let phase = vec2f(u.bulbTheta, u.bulbPhi) * 0.017453293;
   let before = *grow;
-  var z = u.iterRot * (*zp).xyz;
+  var z = turn((*zp).xyz);
   let planar = length(z.xy);
   let r = max(length(z), 1e-12);
   let rn1 = pow(r, n - 1.0);
@@ -75,8 +75,8 @@ fn nudge(start: vec4f, margin0: vec4f, margin1: vec4f, q: vec3f, limit: f32, nea
   let s = (*near).scale;
   let n = u.bulbPower;
   let phase = vec2f(u.bulbTheta, u.bulbPhi) * 0.017453293;
-  let z = u.iterRot * start.xyz;
-  let d = u.iterRot * (*near).d.xyz;
+  let z = turn(start.xyz);
+  let d = turn((*near).d.xyz);
   let z1 = z + s * d;
   let planar = length(z.xy);
   let planar1 = length(z1.xy);

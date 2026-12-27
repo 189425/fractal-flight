@@ -14,6 +14,8 @@ export interface PanelActions {
   resetParams(): void;
   resetView(): void;
   copyLink(): void;
+  screenshot(): void;
+  testPerformance(): void;
   fullscreen(): void;
   pause(on: boolean): void;
 }
@@ -84,8 +86,10 @@ export class Panel {
     this.animation = this.pane.addFolder({ title: 'Animation', expanded: false });
 
     this.pane.addButton({ title: 'Copy link to this view' }).on('click', () => actions.copyLink());
+    this.pane.addButton({ title: 'Copy screenshot' }).on('click', () => actions.screenshot());
     this.pane.addButton({ title: 'Reset view' }).on('click', () => actions.resetView());
     this.pane.addButton({ title: 'Reset parameters' }).on('click', () => actions.resetParams());
+    this.pane.addButton({ title: 'Performance test' }).on('click', () => actions.testPerformance());
     this.pane.addButton({ title: 'Fullscreen' }).on('click', () => actions.fullscreen());
     this.sync();
   }

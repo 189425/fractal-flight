@@ -1,7 +1,7 @@
 import { add, axisAngle, clamp, cross, dot, length, multiply, normalize, normalizeQuat, rotate, scale, sub, type Quat, type Vec3 } from '../../src/camera/math';
 import { KNOT_SECONDS } from '../../src/showcase/track';
 import { far, near, onPath, pathSeconds, smooth, type Path } from './plan';
-import type { Shape } from './shape';
+import { roughly, type Shape } from './shape';
 
 const DT = 0.05;
 
@@ -45,6 +45,7 @@ const slerp = (a: Quat, b: Quat, t: number): Quat => {
 export function aimAlong(shape: Shape, path: Path, open = false, lead = 0.7, bank = 0.5): Quat[] {
   const seconds = pathSeconds(path);
   const steps = Math.round(seconds / DT);
+  const focus = roughly(path.focus);
   const wanted: Quat[] = [];
   let up: Vec3 = rotate(shape.facing, [0, 1, 0]);
   let before = rotate(shape.facing, [0, 0, -1]);
@@ -58,7 +59,7 @@ export function aimAlong(shape: Shape, path: Path, open = false, lead = 0.7, ban
     // All lengths in units of the distance from the focus.
     const velocity = scale(sub(scale(soon.direction, 2 ** (soon.log - log)), scale(past.direction, 2 ** (past.log - log))), 2);
     const sideways = sub(velocity, scale(direction, dot(velocity, direction)));
-    const target = add(scale(path.focus, -size(log) / r), scale(sideways, lead * (1 - 0.6 * size(log))));
+    const target = add(scale(focus, -size(log) / r), scale(sideways, lead * (1 - 0.6 * size(log))));
     const gaze = normalize(sub(target, direction));
     // Carry the up direction along, and let the horizon settle where there is one.
     up = normalize(sub(up, scale(gaze, dot(up, gaze))), up);

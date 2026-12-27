@@ -24,9 +24,34 @@ export const radians = (deg: number): number => (deg * Math.PI) / 180;
 
 export const IDENTITY: Quat = [0, 0, 0, 1];
 
+/**
+ * Cosine and sine of an angle, the same to the last bit in every browser.
+ * Math.cos and Math.sin may round as they like, and a place deep inside a
+ * turned fractal is somewhere else entirely once a single bit differs.
+ */
+export function circle(angle: number): readonly [number, number] {
+  const quarters = Math.round(angle / (Math.PI / 2));
+  const x = angle - quarters * (Math.PI / 2);
+  let c = 1;
+  for (let n = 18; n > 0; n -= 2) c = 1 - ((c * x * x) / n) / (n - 1);
+  let tail = 1;
+  for (let n = 18; n > 0; n -= 2) tail = 1 - ((tail * x * x) / (n + 1)) / n;
+  const s = x * tail;
+  switch (((quarters % 4) + 4) % 4) {
+    case 0:
+      return [c, s];
+    case 1:
+      return [-s, c];
+    case 2:
+      return [-c, -s];
+    default:
+      return [s, -c];
+  }
+}
+
 export function axisAngle(axis: Vec3, angle: number): Quat {
-  const s = Math.sin(angle / 2);
-  return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(angle / 2)];
+  const [c, s] = circle(angle / 2);
+  return [axis[0] * s, axis[1] * s, axis[2] * s, c];
 }
 
 /** Applies `b` first, then `a`. */

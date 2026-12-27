@@ -1,6 +1,6 @@
 import { add, clamp, cross, dot, length, normalize, scale, sub, type Vec3 } from '../../src/camera/math';
 import { KNOT_SECONDS, splineWeights } from '../../src/showcase/track';
-import { tangents, type Shape } from './shape';
+import { roughly, tangents, type Focus, type Shape } from './shape';
 
 /** Height profile of a flight: seconds, then log2 of the distance from the focus in bounds. */
 export type Profile = readonly (readonly [number, number])[];
@@ -11,10 +11,12 @@ export interface Style {
   readonly sweep: readonly [number, number];
   /** Comes to rest wherever it is by then, not where it started. */
   readonly open?: boolean;
+  /** Flown backwards: from the depths out to the viewpoint. */
+  readonly rising?: boolean;
 }
 
 export interface Path {
-  readonly focus: Vec3;
+  readonly focus: Focus;
   /** One per control point. */
   readonly logs: number[];
   readonly directions: Vec3[];
@@ -78,17 +80,15 @@ const far = (shape: Shape): number => Math.log2(1.2 * shape.bound);
  * How freely the camera hangs there, relative to its distance from the focus,
  * how clearly it sees the focus, and how much it looks at sides in the dark.
  */
-function openness(shape: Shape, focus: Vec3, log: number, u: Vec3): readonly [number, number, number] {
-  const r = 2 ** log;
-  const free = shape.distance(add(focus, scale(u, r))) / r;
+function openness(shape: Shape, log: number, u: Vec3): readonly [number, number, number] {
+  const free = shape.distance(u, log);
   if (free < TIGHT) return [free, 0, 1];
   const near = log < far(shape) ? dot(shape.normal, shape.light) : 1;
   const dark = Math.max(smooth(0.15, -0.6, near), smooth(0.1, -0.7, dot(u, shape.light)));
   let view = free;
   if (log < far(shape)) {
     for (let k = 1; k <= 7 && view > 0.004; k++) {
-      const s = r * 2 ** (-0.5 * k);
-      view = Math.min(view, shape.distance(add(focus, scale(u, s))) / s);
+      view = Math.min(view, shape.distance(u, log - 0.5 * k));
     }
   }
   return [free, view, dark];
@@ -106,13 +106,12 @@ function hardship(shape: Shape, log: number, [free, view, dark]: readonly [numbe
 }
 
 /** Whether the way between two control points stays clear of the surface. */
-function clear(shape: Shape, focus: Vec3, stage: number, log0: number, u0: Vec3, log1: number, u1: Vec3): boolean {
+function clear(shape: Shape, stage: number, log0: number, u0: Vec3, log1: number, u1: Vec3): boolean {
   const parts = 1 + Math.ceil(Math.abs(log1 - log0) / 0.5);
   for (let k = 1; k < parts; k++) {
     const x = k / parts;
-    const r = 2 ** (log0 + (log1 - log0) * x);
     const u = normalize(add(scale(u0, 1 - x), scale(u1, x)));
-    if (shape.at((stage + x) * KNOT_SECONDS).distance(add(focus, scale(u, r))) < TIGHT * r) return false;
+    if (shape.at((stage + x) * KNOT_SECONDS).distance(u, log0 + (log1 - log0) * x) < TIGHT) return false;
   }
   return true;
 }
@@ -121,17 +120,21 @@ const TURNS = [-42, -20, 0, 20, 42].map((d) => d * DEGREE);
 const PACES = [0.7, 1, 1.4];
 
 /** Searches for the smoothest open path around the focus that starts and ends at the shape's viewpoint. */
-export function plan(shape: Shape, focus: Vec3, style: Style, random: () => number, width = 60): Path | null {
+export function plan(shape: Shape, focus: Focus, style: Style, random: () => number, width = 60): Path | null {
   const { profile, sweep } = style;
+  shape.aim(focus);
   const seconds = profile[profile.length - 1]![0];
   const spans = Math.round(seconds / KNOT_SECONDS);
-  const home = sub(shape.start, focus);
+  const home = sub(shape.start, roughly(focus));
   const homeLog = Math.log2(length(home));
   const homeward = normalize(home);
   const size = Math.log2(shape.bound);
   const ends = (i: number): boolean => i === 0 || (i === profile.length - 1 && !style.open);
   const outline = profile.map(([t, y], i) => [t, ends(i) ? homeLog : y + size] as const);
   const logAt = (stage: number): number => profileAt(outline, clamp(stage * KNOT_SECONDS, 0, seconds));
+
+  // Nothing is further from the surface than from a point on it. If this is, the focus has lost its place.
+  if (shape.at(seconds / 2).distance(homeward, Math.min(...outline.map(([, y]) => y))) > 4) return null;
 
   const paceAt = (stage: number): number => {
     const t = stage * KNOT_SECONDS;
@@ -185,7 +188,7 @@ export function plan(shape: Shape, focus: Vec3, style: Style, random: () => numb
     for (const rivals of cells.values()) {
       rivals.sort((p, q) => p.cost - q.cost);
       for (const child of rivals.slice(0, 3)) {
-        const seen = openness(shape, focus, log, child.u);
+        const seen = openness(shape, log, child.u);
         if (seen[0] < TIGHT) continue;
         fit.push({ ...child, cost: child.cost + hardship(shape, log, seen) });
         break;
@@ -194,7 +197,7 @@ export function plan(shape: Shape, focus: Vec3, style: Style, random: () => numb
     fit.sort((p, q) => p.cost - q.cost);
     beam = [];
     for (const child of fit) {
-      if (clear(shape, focus, i, logAt(i), child.from!.u, log, child.u)) beam.push(child);
+      if (clear(shape, i, logAt(i), child.from!.u, log, child.u)) beam.push(child);
       if (beam.length === width) break;
     }
     if (beam.length === 0) return null;
@@ -228,7 +231,7 @@ export function plan(shape: Shape, focus: Vec3, style: Style, random: () => numb
 
 /** Works on the finished curve: moves single control points wherever that gives it more room or evens it out. */
 function polish(shape: Shape, path: Path, random: () => number): void {
-  const { directions, logs, focus } = path;
+  const { directions, logs } = path;
   const count = directions.length;
   const spans = count - 3;
   const parts = Array.from({ length: spans }, (_, i) =>
@@ -240,7 +243,7 @@ function polish(shape: Shape, path: Path, random: () => number): void {
     for (let k = 0; k < n; k++) {
       const t = (span + (k + 0.5) / n) * KNOT_SECONDS;
       const { log, direction } = onPath(path, t);
-      const seen = openness(shape.at(t), focus, log, direction);
+      const seen = openness(shape.at(t), log, direction);
       const free = seen[0];
       sum += (hardship(shape, log, seen) + (free < 1.6 * TIGHT ? 40 * (1.6 - free / TIGHT) : 0)) / n;
     }
@@ -312,10 +315,10 @@ export const pathSeconds = (path: Path): number => (path.logs.length - 3) * KNOT
 export function clearance(shape: Shape, path: Path): { readonly least: number; readonly at: number } {
   let least = Infinity;
   let at = 0;
+  shape.aim(path.focus);
   for (let t = 0; t <= pathSeconds(path); t += 0.1) {
     const { log, direction } = onPath(path, t);
-    const r = 2 ** log;
-    const free = shape.at(t).distance(add(path.focus, scale(direction, r))) / r;
+    const free = shape.at(t).distance(direction, log);
     if (free < least) {
       least = free;
       at = t;

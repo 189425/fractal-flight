@@ -7,7 +7,14 @@
  * numbers, so an offset of 1e-40 keeps all its digits. That is what makes deep
  * zoom possible. Folds do it with their margins: signed distances to the fold
  * planes, which are carried along rather than worked out from z again.
+ *
+ * Far down, the rounding of every single operation is part of where a point
+ * is. So that a place is the same in every browser, z and d may only depend on
+ * +, -, *, / and Math.sqrt, which all of them round alike, unlike Math.sin,
+ * Math.hypot and the like.
  */
+
+import { circle } from '../camera/math';
 
 /** Points and offsets have four parts; three-dimensional fractals leave the last at 0. */
 export type Vec4Buffer = Float64Array;
@@ -52,7 +59,7 @@ export class Mirror implements Step {
   readonly normal: readonly [number, number, number];
 
   constructor(x: number, y: number, z: number, private readonly offset = 0) {
-    const len = Math.hypot(x, y, z);
+    const len = Math.sqrt(x * x + y * y + z * z);
     this.normal = [x / len, y / len, z / len];
   }
 
@@ -312,19 +319,88 @@ export class QuaternionSquare implements Step {
   }
 }
 
+/** A point of the complex plane, and how far a second one is from it. */
+interface Pair {
+  re: number;
+  im: number;
+  dRe: number;
+  dIm: number;
+}
+
+/** a becomes a * b, and its difference that of the products. */
+function times(a: Pair, b: Pair): void {
+  const { re, im, dRe, dIm } = a;
+  const [re1, im1] = [b.re + b.dRe, b.im + b.dIm];
+  a.dRe = dRe * re1 - dIm * im1 + (re * b.dRe - im * b.dIm);
+  a.dIm = dRe * im1 + dIm * re1 + (re * b.dIm + im * b.dRe);
+  a.re = re * b.re - im * b.im;
+  a.im = re * b.im + im * b.re;
+}
+
+/** p to a whole power. Overwrites p. */
+function whole(p: Pair, power: number): Pair {
+  const out: Pair = { re: 1, im: 0, dRe: 0, dIm: 0 };
+  for (let n = power; ; ) {
+    if (n % 2 === 1) times(out, p);
+    n = Math.floor(n / 2);
+    if (n === 0) return out;
+    times(p, { ...p });
+  }
+}
+
 /** Raises a point to a power in spherical coordinates around the z axis: the Mandelbulb's step. */
 export class SphericalPower implements Step {
   readonly margins = 0;
   private readonly ahead = new Float64Array(4);
   private readonly back = new Float64Array(4);
+  private readonly polarTurn: Pair;
+  private readonly azimuthTurn: Pair;
+  /** Whole powers are products, so they come out the same everywhere. Others need angles. */
+  private readonly isWhole: boolean;
 
   constructor(
     private readonly power: number,
     private readonly polarPhase: number,
     private readonly azimuthPhase: number,
-  ) {}
+  ) {
+    const turn = (phase: number): Pair => {
+      const [re, im] = circle(phase);
+      return { re, im, dRe: 0, dIm: 0 };
+    };
+    this.polarTurn = turn(polarPhase);
+    this.azimuthTurn = turn(azimuthPhase);
+    this.isWhole = Number.isInteger(power) && power > 0;
+  }
+
+  /** The new polar and azimuth directions, the first times the new radius, for z and the difference to z + d. */
+  private products(z: Vec4Buffer, d: Vec4Buffer | null): readonly [Pair, Pair] {
+    const [x, y, w] = [z[0]!, z[1]!, z[2]!];
+    const [dx, dy, dw] = d ? [d[0]!, d[1]!, d[2]!] : [0, 0, 0];
+    const [x1, y1] = [x + dx, y + dy];
+    const planar = Math.sqrt(x * x + y * y);
+    const planar1 = d ? Math.sqrt(x1 * x1 + y1 * y1) : planar;
+    const sum = planar + planar1;
+    const dPlanar = sum > 0 ? (dx * (x + x1) + dy * (y + y1)) / sum : 0;
+    const azimuth: Pair = { re: planar > 0 ? x / planar : 1, im: planar > 0 ? y / planar : 0, dRe: 0, dIm: 0 };
+    if (planar1 > 0) {
+      azimuth.dRe = planar > 0 ? (dx - azimuth.re * dPlanar) / planar1 : x1 / planar1 - 1;
+      azimuth.dIm = planar > 0 ? (dy - azimuth.im * dPlanar) / planar1 : y1 / planar1;
+    }
+    const polar = whole({ re: w, im: planar, dRe: dw, dIm: dPlanar }, this.power);
+    const around = whole(azimuth, this.power);
+    times(polar, this.polarTurn);
+    times(around, this.azimuthTurn);
+    return [polar, around];
+  }
 
   run(z: Vec4Buffer): void {
+    if (this.isWhole) {
+      const [polar, around] = this.products(z, null);
+      z[0] = polar.im * around.re;
+      z[1] = polar.im * around.im;
+      z[2] = polar.re;
+      return;
+    }
     const planar = Math.hypot(z[0]!, z[1]!);
     const r = Math.hypot(planar, z[2]!);
     if (r === 0) return;
@@ -337,6 +413,13 @@ export class SphericalPower implements Step {
   }
 
   shift(z: Vec4Buffer, d: Vec4Buffer): void {
+    if (this.isWhole) {
+      const [polar, around] = this.products(z, d);
+      d[0] = polar.dIm * (around.re + around.dRe) + polar.im * around.dRe;
+      d[1] = polar.dIm * (around.im + around.dIm) + polar.im * around.dIm;
+      d[2] = polar.dRe;
+      return;
+    }
     const [x, y, w] = [z[0]!, z[1]!, z[2]!];
     const [dx, dy, dw] = [d[0]!, d[1]!, d[2]!];
     const [x1, y1, w1] = [x + dx, y + dy, w + dw];
@@ -379,19 +462,28 @@ export class SphericalPower implements Step {
   }
 
   derive(z: Vec4Buffer, _m: Float64Array, _at: number, J: Columns): void {
-    const planar = Math.max(Math.hypot(z[0]!, z[1]!), 1e-300);
-    const r = Math.hypot(planar, z[2]!);
-    const [ct, st] = [z[2]! / r, planar / r];
-    const [cp, sp] = [z[0]! / planar, z[1]! / planar];
-    const theta = Math.atan2(planar, z[2]!) * this.power + this.polarPhase;
-    const phi = Math.atan2(z[1]!, z[0]!) * this.power + this.azimuthPhase;
-    const [cT, sT, cP, sP] = [Math.cos(theta), Math.sin(theta), Math.cos(phi), Math.sin(phi)];
-    const k = this.power * r ** (this.power - 1);
+    const [x, y, w] = [z[0]!, z[1]!, z[2]!];
+    const planar = Math.max(Math.sqrt(x * x + y * y), 1e-300);
+    const r = Math.sqrt(planar * planar + w * w);
+    const [ct, st] = [w / r, planar / r];
+    const [cp, sp] = [x / planar, y / planar];
+    // The stretch along the radius times the new directions.
+    let [cT, sT, cP, sP] = [0, 0, 0, 0];
+    if (this.isWhole) {
+      const [polar, around] = this.products(z, null);
+      const k = this.power / r;
+      [cT, sT, cP, sP] = [polar.re * k, polar.im * k, around.re, around.im];
+    } else {
+      const k = this.power * r ** (this.power - 1);
+      const theta = Math.atan2(planar, w) * this.power + this.polarPhase;
+      const phi = Math.atan2(y, x) * this.power + this.azimuthPhase;
+      [cT, sT, cP, sP] = [k * Math.cos(theta), k * Math.sin(theta), Math.cos(phi), Math.sin(phi)];
+    }
     for (let c = 0; c < 12; c += 4) {
       // Components along the old radial, polar and azimuth directions carry over to the new ones.
-      const radial = dot3(J, c, st * cp, st * sp, ct) * k;
-      const polar = dot3(J, c, ct * cp, ct * sp, -st) * k;
-      const azimuth = (dot3(J, c, -sp, cp, 0) * k * sT) / st;
+      const radial = dot3(J, c, st * cp, st * sp, ct);
+      const polar = dot3(J, c, ct * cp, ct * sp, -st);
+      const azimuth = (dot3(J, c, -sp, cp, 0) * sT) / st;
       J[c] = radial * sT * cP + polar * cT * cP - azimuth * sP;
       J[c + 1] = radial * sT * sP + polar * cT * sP + azimuth * cP;
       J[c + 2] = radial * cT - polar * sT;

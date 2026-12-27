@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { add, dot, length, lookAt, normalize, rotate, scale, sub, type Quat, type Vec3 } from '../src/camera/math';
-import { Location, type Offset } from '../src/deep/location';
+import { gapBetween, Location, type Offset } from '../src/deep/location';
 import { fractalMap } from '../src/deep/maps';
 import { Animator } from '../src/params/animate';
 import { FRACTAL_IDS, FRACTALS } from '../src/params/fractals';
@@ -37,22 +37,25 @@ describe.each(FLIGHTS)('the showcase flight of $name', ({ name, scene }) => {
 
   it('starts from the view that the scene opens with', () => {
     const { links, orientation } = sampleTrack(showcaseTrack(name)!, 0);
-    const from = links.reduce<Vec3>((sum, o) => add(sum, scale(o.vector, 2 ** o.exponent)), [0, 0, 0]);
     const values = { ...defaults(), ...scene.params } as ParamValues;
     const info = FRACTALS[scene.fractal];
     const start = scene.pose?.position ?? scale(info.start, info.bound(values));
+    const opening = [{ vector: start, exponent: 0 }, ...(scene.pose?.beyond ?? [])];
+    const last = links[links.length - 1]!;
+    const gap = gapBetween(opening, links, last.exponent);
     const facing = scene.pose?.orientation ?? lookAt(start, [0, 0, 0]);
-    expect(length(sub(from, start))).toBeLessThan(1e-3);
+    expect(length(gap)).toBeLessThan(1e-3);
     expect(angle(orientation, facing)).toBeLessThan(1e-3);
   });
 
-  it('never touches the surface', () => {
+  it('stays close to the surface without touching it', () => {
     const values = { ...defaults(), ...scene.params } as ParamValues;
     const info = FRACTALS[scene.fractal];
     const animator = new Animator();
     const at = new Location();
     at.setMap(fractalMap(scene.fractal, values), info.bound(values));
     let closest = Infinity;
+    let furthest = -Infinity;
     points(name).forEach((p, i) => {
       if (scene.oscillations) {
         const now = animator.apply(values, scene.oscillations, i === 0 ? 0 : DT);
@@ -60,8 +63,11 @@ describe.each(FLIGHTS)('the showcase flight of $name', ({ name, scene }) => {
       }
       at.place(p.links);
       closest = Math.min(closest, at.logDistance - size(p.offset));
+      furthest = Math.max(furthest, at.logDistance - size(p.offset));
     });
     expect(2 ** closest).toBeGreaterThan(0.03);
+    // The focus is on the surface, so that is never much further away.
+    expect(2 ** furthest).toBeLessThan(2.5);
   });
 
   it('moves and turns without a jolt', () => {

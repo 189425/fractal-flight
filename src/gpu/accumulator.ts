@@ -93,12 +93,13 @@ export class Accumulator {
     return ++this.frames;
   }
 
-  /** The next strip to draw, or null once finished. */
-  next(canvasHeight: number): Strip | null {
+  /** The next strip to draw in about `budget` milliseconds, or null once finished. */
+  next(canvasHeight: number, budget = STRIP_BUDGET_MS): Strip | null {
     if (this.finished) return null;
+    this.frames = MOST_FRAMES; // refining is over once this image has started
     const strip: Strip = {
       y: this.row,
-      height: this.affordableRows(this.row, canvasHeight),
+      height: this.affordableRows(this.row, canvasHeight, budget),
       jitter: jitterFor(this.done),
       weight: 2 / (this.done + 3),
       first: this.done === 0 && this.row === 0,
@@ -111,9 +112,9 @@ export class Accumulator {
     return strip;
   }
 
-  private affordableRows(from: number, canvasHeight: number): number {
+  private affordableRows(from: number, canvasHeight: number, budget: number): number {
     let row = from;
-    let left = STRIP_BUDGET_MS;
+    let left = budget;
     while (row < canvasHeight) {
       const band = Math.floor((row / canvasHeight) * BANDS);
       const perRow = this.measured[band] || this.guess;

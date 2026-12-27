@@ -1,5 +1,6 @@
 import { add, dot, length, lookAt, normalize, radians, rotate, scale, sub, type Quat, type Vec3 } from '../../src/camera/math';
 import { JumpTable } from '../../src/deep/jumps';
+import { Location, type Offset } from '../../src/deep/location';
 import { fractalMap, type FractalMap } from '../../src/deep/maps';
 import { Orbit } from '../../src/deep/orbit';
 import { Animator } from '../../src/params/animate';
@@ -36,7 +37,17 @@ export function tangents(n: Vec3): readonly [Vec3, Vec3] {
   ];
 }
 
-/** A scene's shape as the planner sees it: distances only, at double precision. */
+/** A point that a flight dives towards: a position, then ever smaller steps on from there. */
+export type Focus = readonly Offset[];
+
+/** The focus as a plain position, which is all there is to see of it from far away. */
+export const roughly = (focus: Focus): Vec3 =>
+  focus.reduce<Vec3>((sum, { vector, exponent }) => add(sum, scale(vector, 2 ** exponent)), [0, 0, 0]);
+
+/** How far below the smallest distance asked for the focus is followed, in powers of two. */
+const SPARE = 60;
+
+/** A scene's shape as the planner sees it: distances only, at any depth around a focus. */
 export class Shape {
   readonly bound: number;
   readonly start: Vec3;
@@ -50,6 +61,10 @@ export class Shape {
   private readonly orbit = new Orbit();
   private readonly table = new JumpTable();
   private now = 0;
+  private focus: Focus = [{ vector: [0, 0, 0], exponent: 0 }];
+  private center: Vec3 = [0, 0, 0];
+  /** The focus's orbits, one for each version of the shape as they are needed. */
+  private anchors: (Orbit | undefined)[] = [];
   evaluations = 0;
 
   constructor(readonly scene: Scene) {
@@ -75,24 +90,56 @@ export class Shape {
     this.facing = scene.pose?.orientation ?? lookAt(this.start, [0, 0, 0]);
   }
 
+  get map(): FractalMap {
+    return this.maps[this.now]!.map;
+  }
+
   at(seconds: number): this {
     this.now = this.moving ? Math.min(Math.max(Math.round(seconds * 10), 0), this.maps.length - 1) : 0;
     return this;
   }
 
-  /** Distance to the surface; zero inside. */
-  distance(p: Vec3): number {
+  /** Chooses the point that places are given relative to. */
+  aim(focus: Focus): this {
+    this.focus = focus;
+    this.center = roughly(focus);
+    this.anchors = [];
+    return this;
+  }
+
+  private get anchor(): Orbit {
+    return (this.anchors[this.now] ??= this.follow(this.maps[this.now]!.map));
+  }
+
+  private follow(map: FractalMap): Orbit {
+    const deepest = this.focus[this.focus.length - 1]!.exponent - LEAST_BITS - SPARE;
+    let orbit = new Orbit();
+    this.focus.forEach(({ vector, exponent }, i) => {
+      const before = orbit;
+      if (i > 0) orbit = new Orbit();
+      if (i > 0) orbit.traceNear(map, before, vector, exponent, deepest);
+      else orbit.trace(map, scale(vector, 2 ** exponent), deepest);
+    });
+    return orbit;
+  }
+
+  /**
+   * Distance to the surface from the place at offset * 2^log from the focus,
+   * in units of 2^log; zero inside.
+   */
+  distance(offset: Vec3, log: number): number {
     const { map, bound } = this.maps[this.now]!;
-    const outside = length(p) - bound;
-    if (outside > 0.5 * bound) return outside;
+    const outside = length(add(this.center, scale(offset, 2 ** log))) - bound;
+    if (outside > 0.5 * bound) return outside * 2 ** -log;
     this.evaluations++;
-    this.orbit.trace(map, p, -90);
-    return 2 ** this.orbit.logDistance;
+    const exponent = Math.floor(log);
+    this.orbit.traceNear(map, this.anchor, scale(offset, 2 ** (log - exponent)), exponent, exponent - SPARE);
+    return 2 ** (this.orbit.logDistance - log);
   }
 
   /** What it costs to draw the surroundings from here: iterations that every sample has to do one by one. */
-  stops(p: Vec3): number {
-    if (this.distance(p) === 0) return 0;
+  stops(offset: Vec3, log: number): number {
+    if (this.distance(offset, log) === 0) return 0;
     this.table.build(this.orbit, this.maps[this.now]!.map, Math.floor(this.orbit.logDistance));
     let sum = 0;
     for (let band = 0; band < 10; band++) sum += this.table.stops(band);
@@ -104,11 +151,11 @@ export class Shape {
     return this.orbit.normal;
   }
 
-  /** First hit along a ray, or null. */
-  hit(from: Vec3, direction: Vec3, reach: number, precision = 2e-3, steps = 160): number | null {
+  /** First hit along a ray, or null. All lengths are in units of 2^log. */
+  hit(from: Vec3, log: number, direction: Vec3, reach: number, precision = 2e-3, steps = 160): number | null {
     let t = 0;
     for (let i = 0; i < steps && t < reach; i++) {
-      const d = this.distance(add(from, scale(direction, t)));
+      const d = this.distance(add(from, scale(direction, t)), log);
       if (d < precision * t || d === 0) return t;
       t += d;
     }
@@ -116,9 +163,15 @@ export class Shape {
   }
 }
 
+/** Bits that one step of a focus covers. */
+const LINK = 40;
+/** How far off the surface the focus is, below its last step's exponent. */
+const LEAST_BITS = 2;
+
 /** Where a flight could dive to: a point just off the surface. */
-export function findFocus(shape: Shape, random: () => number, depth: number, inView = false): Vec3 | null {
+export function findFocus(shape: Shape, random: () => number, depth: number, inView = false): Focus | null {
   const { bound } = shape;
+  shape.aim([{ vector: [0, 0, 0], exponent: 0 }]);
   let from: Vec3;
   let direction: Vec3;
   if (inView) {
@@ -130,33 +183,45 @@ export function findFocus(shape: Shape, random: () => number, depth: number, inV
     const to = scale(randomDirection(random), 0.75 * bound * Math.cbrt(random()));
     direction = normalize(sub(to, from));
   }
-  const t = shape.hit(from, direction, 4 * bound, 1e-3);
+  const t = shape.hit(from, 0, direction, 4 * bound, 1e-3);
   if (t === null || t === 0) return null;
-  let p = add(from, scale(direction, 0.995 * t));
+  const goal = Math.log2(bound) - depth - LEAST_BITS;
+  const focus: Offset[] = [];
+  let link: Offset = { vector: add(from, scale(direction, 0.995 * t)), exponent: 0 };
+  const at = new Location();
+  at.setMap(shape.at(60).map, bound);
+  at.place([link]);
   let heading = direction;
   const wander = 0.2 + 0.7 * random();
-  for (let i = 0; i < 600; i++) {
-    const d = shape.distance(p);
-    if (d === 0) return null;
-    if (d < 2 ** (-depth - 2) * bound) return p;
-    heading = normalize(sub(scale(heading, wander), shape.normal));
-    p = add(p, scale(heading, (0.45 + 0.3 * random()) * d));
+  for (let i = 0; i < 600 + 8 * depth; i++) {
+    const log = at.logDistance;
+    if (log === -Infinity) return null;
+    if (log < goal) return [...focus, link];
+    if (log < link.exponent - LINK) {
+      // As many digits as the next step needs are used up: start another one from here.
+      focus.push(link);
+      link = { vector: [0, 0, 0], exponent: Math.floor(log) };
+    }
+    heading = normalize(sub(scale(heading, wander), at.normal));
+    const unit = 2 ** (log - link.exponent);
+    link = { vector: add(link.vector, scale(heading, (0.45 + 0.3 * random()) * unit)), exponent: link.exponent };
+    at.place([...focus, link]);
   }
   return null;
 }
 
 /** How much there is to see from here: bends and steps between neighboring rays that the sun reaches. */
-export function richness(shape: Shape, from: Vec3, gaze: Vec3): number {
+export function richness(shape: Shape, from: Vec3, log: number, gaze: Vec3): number {
   const N = 7;
   const [a, b] = tangents(gaze);
-  const reach = 2.5 * shape.bound;
+  const reach = Math.min(2.5 * shape.bound * 2 ** -log, 1e4);
   const seen: { n: Vec3; log: number }[] = [];
   for (let i = 0; i < N * N; i++) {
     const x = ((i % N) / (N - 1) - 0.5) * 1.05;
     const y = (Math.floor(i / N) / (N - 1) - 0.5) * 1.05;
     const ray = normalize(add(gaze, add(scale(a, x), scale(b, y))));
-    const t = shape.hit(from, ray, reach, 6e-3, 60);
-    seen.push(t === null ? { n: [0, 0, 0], log: 9 } : { n: shape.normal, log: Math.log2(Math.max(t, 1e-30)) });
+    const t = shape.hit(from, log, ray, reach, 6e-3, 60);
+    seen.push(t === null ? { n: [0, 0, 0], log: 9 } : { n: shape.normal, log: Math.log2(Math.max(t, 1e-9)) });
   }
   let sum = 0;
   let pairs = 0;

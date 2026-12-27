@@ -12,7 +12,7 @@ function settle(controller: ResolutionController, fullMs: number, frames = 400, 
     waiting.push(scale);
     if (waiting.length > 3) {
       const rendered = waiting.shift() as number;
-      controller.report(fullMs * rendered * rendered, rendered, fps, 1);
+      controller.report(fullMs * rendered * rendered, rendered, 1000 / fps, 1);
     }
   }
   return scales;
@@ -44,7 +44,7 @@ describe('dynamic resolution', () => {
   it('ignores a single slow frame', () => {
     const controller = new ResolutionController();
     const before = settle(controller, 40).at(-1)!;
-    controller.report(90, before, 60, 1);
+    controller.report(90, before, 1000 / 60, 1);
     expect(controller.current(true, 1)).toBe(before);
     expect(Math.min(...settle(controller, 40, 20))).toBeGreaterThan(0.95 * before);
   });

@@ -15,10 +15,34 @@ const MERGE_BITS = 4;
 /** Below this many bits under the distance to the surface, the camera counts as touching it. */
 const TOUCHING_BITS = 100;
 
+/** How much deeper than needed the anchors of a flight are followed. */
+const SPARE_BITS = 24;
+
+interface Anchor {
+  readonly link: Offset;
+  readonly orbit: Orbit;
+  readonly deepest: number;
+}
+
 const logLength = (o: Offset): number => {
   const len = length(o.vector);
   return len > 0 ? Math.log2(len) + o.exponent : -Infinity;
 };
+
+/** The way from one place to another in units of 2^exponent. Links that both have in common don't cost any digits. */
+export function gapBetween(from: readonly Offset[], to: readonly Offset[], exponent: number): Vec3 {
+  const same = (a: Offset, b: Offset | undefined): boolean =>
+    b !== undefined && a.exponent === b.exponent && a.vector.every((x, i) => x === b.vector[i]);
+  let shared = 0;
+  while (shared < from.length && same(from[shared]!, to[shared])) shared++;
+  const sum = (links: readonly Offset[]): Vec3 =>
+    links.slice(shared).reduce<Vec3>((v, { vector: [x, y, z], exponent: e }) => {
+      const unit = 2 ** (e - exponent);
+      return [v[0] + x * unit, v[1] + y * unit, v[2] + z * unit];
+    }, [0, 0, 0]);
+  const [a, b] = [sum(from), sum(to)];
+  return [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+}
 
 function plus(to: Offset, step: Vec3, exponent: number): Offset {
   const unit = 2 ** (exponent - to.exponent);
@@ -36,6 +60,8 @@ export class Location {
   private chain: Offset[] = [{ vector: [0, 0, 4], exponent: 0 }];
   /** Orbits at the end of each link but the last. */
   private anchors: Orbit[] = [];
+  /** What the last chain's anchors were worked out for. A flight keeps its first links, so most can stay. */
+  private known: Anchor[] = [];
   private current = new Orbit();
   private readonly scout = new Orbit();
   private map: FractalMap | null = null;
@@ -85,6 +111,7 @@ export class Location {
   setMap(map: FractalMap, bound: number): void {
     this.map = map;
     this.bound = bound;
+    this.known = [];
     this.rebuild();
   }
 
@@ -136,26 +163,39 @@ export class Location {
   private rebuild(): void {
     this.anchors = [];
     if (!this.map) return;
-    for (let i = 0; i < this.chain.length - 1; i++) {
-      const orbit = new Orbit();
-      this.trace(orbit, i);
-      this.anchors.push(orbit);
-    }
+    for (let i = 0; i < this.chain.length - 1; i++) this.anchors.push(this.anchor(i));
     this.update();
     this.relink();
   }
 
+  /** The orbit at the end of link i, which isn't the last. The ones before it are in place. */
+  private anchor(i: number): Orbit {
+    const { known } = this;
+    const link = this.chain[i]!;
+    const deepest = this.deepest(i, link);
+    const last = known[i];
+    if (last && last.link === link && last.deepest <= deepest) return last.orbit;
+    // A little deeper than needed, so that it lasts for a while. The ones after it were based on the old one.
+    const made = { link, orbit: new Orbit(), deepest: deepest - SPARE_BITS };
+    this.trace(made.orbit, i, link, made.deepest);
+    known.length = Math.min(known.length, i);
+    if (known.length === i) known.push(made);
+    return made.orbit;
+  }
+
+  /** log2 of the distance below which the end of link i counts as touching the surface. */
+  private deepest(i: number, link: Offset): number {
+    const next = this.chain[i + 1] ?? (i > 0 ? link : undefined);
+    return Math.min(this.log, 0, next?.exponent ?? 0) - TOUCHING_BITS;
+  }
+
   /** Follows the end of link i, or of another link in its place. */
-  private trace(orbit: Orbit, i: number, link = this.chain[i]!): void {
+  private trace(orbit: Orbit, i: number, link = this.chain[i]!, deepest = this.deepest(i, link)): void {
     const { map } = this;
     if (!map) return;
     const anchor = this.anchors[i - 1];
-    const usual = Math.min(this.log, 0) - TOUCHING_BITS;
-    if (anchor) {
-      const next = this.chain[i + 1];
-      const reach = Math.min(usual, (next ?? link).exponent - TOUCHING_BITS);
-      orbit.traceNear(map, anchor, link.vector, link.exponent, reach);
-    } else orbit.trace(map, link.vector, Math.min(usual, (this.chain[1]?.exponent ?? 0) - TOUCHING_BITS));
+    if (anchor) orbit.traceNear(map, anchor, link.vector, link.exponent, deepest);
+    else orbit.trace(map, link.vector, deepest);
   }
 
   private update(): void {

@@ -1,12 +1,15 @@
 import './style.css';
 import { Flight, type FlightInput } from './camera/flight';
+import { runTest, PARTS, sceneOf, type Host } from './bench/run';
+import type { FrameSample } from './bench/stats';
 import { Input } from './camera/input';
-import { add, dot, length, rotate, scale, sub } from './camera/math';
-import { Location, type Offset } from './deep/location';
+import { dot, length, rotate, scale } from './camera/math';
+import { gapBetween, Location, type Offset } from './deep/location';
 import { fractalMap, type FractalMap } from './deep/maps';
 import { Accumulator, jitterFor, MAX_SAMPLES } from './gpu/accumulator';
 import { UnsupportedError } from './gpu/device';
-import type { View } from './gpu/frame';
+import { viewFrom, type View } from './gpu/frame';
+import { Pacer } from './gpu/pacer';
 import { Renderer } from './gpu/renderer';
 import { ResolutionController } from './gpu/resolution';
 import { Animator } from './params/animate';
@@ -16,11 +19,14 @@ import { appliesTo, findParam, SCHEMA, type ParamValues } from './params/schema'
 import { ParamStore, type Pose, type Scene } from './params/store';
 import { decodeScene, encodeScene } from './params/url';
 import { showcaseTrack } from './showcase/flights';
-import { between, sampleTrack, trackSeconds, type Track } from './showcase/track';
+import { between, poseOf, sampleTrack, trackSeconds, type Track } from './showcase/track';
 import { toggleFullscreen } from './ui/fullscreen';
 import { Hud } from './ui/hud';
 import { showMessage } from './ui/message';
 import { Panel } from './ui/panel';
+import { showProgress, showReport } from './ui/report';
+import { keepPicture } from './ui/save';
+import { TouchControls } from './ui/touch';
 
 const MAX_DT = 0.1; // after a stall, resume gently instead of jumping
 const LINK_DELAY_MS = 800;
@@ -32,6 +38,14 @@ const JITTER_CYCLE = 256;
 const BREATHING_ROOM = 2e-3;
 /** Time to fade out before a showcase flight that starts somewhere else. Matches style.css. */
 const FADE_OUT_MS = 350;
+/** Samples per pixel in a screenshot, and how long to wait for them at most. */
+const PICTURE_SAMPLES = 24;
+const PICTURE_MS = 3000;
+/** GPU time per frame while a screenshot is in the making; nothing else has to stay smooth. */
+const PICTURE_BUDGET_MS = 30;
+/** Screens finer than this many pixels per point are drawn a little coarser on touch devices: nobody sees it, and it saves half the work. */
+const FINEST_TOUCH = 2;
+const NO_INPUT: FlightInput = { move: [0, 0, 0], roll: 0, boost: false, look: [0, 0] };
 const MAX_RECOVERIES = 3;
 const RECOVERY_WINDOW_MS = 60_000;
 
@@ -46,6 +60,22 @@ interface Tour {
   offset: Offset;
 }
 
+/** A screenshot in the making. */
+interface Exposure {
+  readonly since: number;
+  readonly done: (picture: Blob) => void;
+  readonly failed: (reason: Error) => void;
+}
+
+/** A performance test, until its report is closed. */
+interface Test {
+  /** The test draws by itself. */
+  drawing: boolean;
+  /** Hears of every frame the app draws for it. */
+  probe: ((frame: FrameSample) => void) | null;
+  readonly stop: AbortController;
+}
+
 class App {
   private readonly store = new ParamStore();
   private readonly animator = new Animator();
@@ -53,9 +83,11 @@ class App {
   private readonly flight = new Flight(this.location);
   private readonly resolution = new ResolutionController();
   private readonly accumulator = new Accumulator();
+  private readonly pacer = new Pacer();
   private readonly input: Input;
   private readonly hud: Hud;
   private readonly panel: Panel;
+  private readonly pads: TouchControls;
 
   private renderer: Renderer | null = null;
   private size: readonly [number, number] = [1, 1];
@@ -73,6 +105,13 @@ class App {
   /** Where "reset view" goes, when a preset set its own viewpoint. */
   private home: Pose | null = null;
   private lastFrame = 0;
+  /** What the last frame was drawn with. */
+  private drawn: ParamValues = this.store.values;
+  private exposure: Exposure | null = null;
+  private test: Test | null = null;
+  /** Done when the shaders of all fractals are compiled. */
+  private others: Promise<void> = Promise.resolve();
+  private byTouch = false;
   private linkDirtySince: number | null = null;
   private readonly losses: number[] = [];
 
@@ -106,19 +145,35 @@ class App {
       },
       resetView: () => this.resetView(),
       copyLink: () => void this.copyLink(),
+      screenshot: () => void this.screenshot(),
+      testPerformance: () => void this.testPerformance(),
       fullscreen: () => void this.fullscreen(),
       pause: (on) => (this.animator.paused = on),
     });
-    this.input = new Input(canvas, {
-      fullscreen: () => void this.fullscreen(),
-      toggleUi: () => ui.classList.toggle('hidden'),
-      resetView: () => this.resetView(),
+    this.pads = new TouchControls(ui, {
+      toggleMenu: () => ui.classList.toggle('menu'),
       showcase: () => this.panel.showcase(),
+      screenshot: () => void this.screenshot(),
+      fullscreen: () => void this.fullscreen(),
+    });
+    /** Keys do nothing while a test runs. */
+    const free = (act: () => void) => (): void => {
+      if (!this.test) act();
+    };
+    this.input = new Input(canvas, this.pads, {
+      fullscreen: free(() => void this.fullscreen()),
+      toggleUi: free(() => ui.classList.toggle('hidden')),
+      resetView: free(() => this.resetView()),
+      showcase: free(() => this.panel.showcase()),
+      screenshot: free(() => void this.screenshot()),
+      cancel: () => this.test?.stop.abort(new Error('Test stopped')),
       scroll: (notches) => this.flight.changeSpeed(notches),
       captured: (on) => {
         ui.classList.toggle('flying', on);
         if (on) this.takeOver();
       },
+      touching: (on) => this.setTouch(on),
+      touched: () => this.takeOver(),
     });
     window.addEventListener('popstate', () => {
       const scene = decodeScene(location.hash);
@@ -131,6 +186,7 @@ class App {
 
   async start(): Promise<void> {
     await this.connect();
+    if (this.byTouch) this.hud.say('Drag to look around. Spread two fingers to fly closer.', 6);
     requestAnimationFrame((now) => {
       this.lastFrame = now;
       this.tick(now);
@@ -141,13 +197,23 @@ class App {
 
   private async connect(): Promise<void> {
     const renderer = await Renderer.create(this.canvas);
-    await renderer.prepare(this.store.fractal);
+    await renderer.prepare(this.store.fractal, this.map.turned);
     this.renderer = renderer;
     this.stale = true;
     this.resolution.caution();
     void renderer.lost.then((info) => this.recover(info));
-    // Compile the rest in the background, so switching fractals is instant.
-    for (const id of FRACTAL_IDS) await renderer.prepare(id);
+    // Not to be waited for, or the first picture would come after all of them.
+    this.others = this.compileOthers(renderer);
+  }
+
+  /** Compiles everything else in the background, so that switching fractals is instant. */
+  private async compileOthers(renderer: Renderer): Promise<void> {
+    try {
+      for (const id of FRACTAL_IDS) await renderer.prepare(id, false);
+      for (const id of FRACTAL_IDS) if (FRACTALS[id].rotation) await renderer.prepare(id, true);
+    } catch (error) {
+      if (this.renderer === renderer) report(this.ui, error);
+    }
   }
 
   private async recover(info: GPUDeviceLostInfo): Promise<void> {
@@ -177,10 +243,14 @@ class App {
       if (!entry) return;
       const exact = entry.devicePixelContentBoxSize?.[0];
       const box = entry.contentBoxSize[0];
-      const ratio = window.devicePixelRatio;
-      this.size = exact
-        ? [exact.inlineSize, exact.blockSize]
-        : [Math.round((box?.inlineSize ?? 1) * ratio), Math.round((box?.blockSize ?? 1) * ratio)];
+      const finest = this.byTouch ? FINEST_TOUCH : Infinity;
+      const pixels = (points = 1, exact?: number): number => {
+        const about = points * window.devicePixelRatio;
+        // The exact number settles the rounding. An emulated phone gives that of the real screen instead.
+        const number = exact !== undefined && Math.abs(exact - about) < 2 ? exact : about;
+        return Math.round(Math.min(number, points * finest));
+      };
+      this.size = [pixels(box?.inlineSize, exact?.inlineSize), pixels(box?.blockSize, exact?.blockSize)];
       this.stale = true;
     });
     try {
@@ -188,6 +258,13 @@ class App {
     } catch {
       observer.observe(this.canvas); // Safari has no device-pixel box
     }
+  }
+
+  /** Shows the controls for fingers, or the ones for mouse and keyboard. */
+  private setTouch(on: boolean): void {
+    this.byTouch = on;
+    this.ui.classList.toggle('touch', on);
+    if (!on) this.ui.classList.remove('menu');
   }
 
   // Scenes
@@ -252,25 +329,32 @@ class App {
     this.updateAddress();
     history.pushState(null, '', location.href);
 
-    const { links, offset, orientation } = sampleTrack(track, 0);
-    const [first, ...beyond] = links;
-    const start: Pose = { position: first?.vector ?? [0, 0, 4], beyond, orientation };
+    const start = poseOf(sampleTrack(track, 0));
+    this.ui.classList.remove('menu');
     if (!this.isAt(start)) {
       this.dimming = true;
       this.canvas.classList.add('dimmed');
       await new Promise((done) => setTimeout(done, FADE_OUT_MS));
       this.dimming = false;
     }
-    this.loadScene({ ...scene, pose: start }, true);
+    this.setOff(scene, track, 0);
     this.home = chosen?.scene.pose ?? null;
-    this.store.set('endless', true);
-    this.animator.restart();
-    this.tour = { track, length: trackSeconds(track), shape: this.describeShape(), seconds: 0, offset };
     this.panel.sync();
     this.panel.setTouring(true);
+    this.pads.setTouring(true);
     this.ui.classList.add('touring');
     this.canvas.classList.remove('dimmed');
-    this.hud.say('Showcase flight. Click the view or press a flight key to take over.', 5);
+    const how = this.byTouch ? 'Touch the view' : 'Click the view or press a flight key';
+    this.hud.say(`Showcase flight. ${how} to take over.`, 5);
+  }
+
+  /** Puts the camera on a track. */
+  private setOff(scene: Scene, track: Track, seconds: number): void {
+    const from = sampleTrack(track, seconds);
+    this.loadScene({ ...scene, pose: poseOf(from) }, true);
+    this.store.set('endless', true);
+    this.animator.restart();
+    this.tour = { track, length: trackSeconds(track), shape: this.describeShape(), seconds, offset: from.offset };
   }
 
   private describeShape(): string {
@@ -282,11 +366,13 @@ class App {
 
   /** Whether the camera is so close to this pose that going there would not show. */
   private isAt(pose: Pose): boolean {
-    const to = (pose.beyond ?? []).reduce((sum, o) => add(sum, scale(o.vector, 2 ** o.exponent)), pose.position);
-    const gap = length(sub(to, this.location.position));
+    const { links, logDistance } = this.location;
+    if (logDistance === -Infinity) return false;
+    const to = [{ vector: pose.position, exponent: 0 }, ...(pose.beyond ?? [])];
+    const unit = Math.floor(logDistance);
     const facing = rotate(pose.orientation, [0, 0, -1]);
     return (
-      gap < 2e-3 * 2 ** this.location.logDistance &&
+      length(gapBetween(links, to, unit)) < 2e-3 &&
       dot(facing, rotate(this.flight.orientation, [0, 0, -1])) > 0.99999
     );
   }
@@ -321,6 +407,7 @@ class App {
     this.tour = null;
     this.hud.setProgress(0);
     this.panel.setTouring(false);
+    this.pads.setTouring(false);
     this.ui.classList.remove('touring');
   }
 
@@ -354,19 +441,153 @@ class App {
     if (!(await toggleFullscreen())) this.hud.say('Fullscreen is not available here');
   }
 
+  // Screenshots
+
+  private async screenshot(): Promise<void> {
+    if (this.exposure || !this.renderer) return;
+    const picture = new Promise<Blob>((done, failed) => {
+      this.exposure = { since: performance.now(), done, failed };
+    });
+    try {
+      const { width, height } = this.canvas;
+      const how = await keepPicture(picture);
+      this.hud.say(`Screenshot ${how === 'copied' ? 'copied' : 'saved as a file'}, ${width} × ${height}`);
+    } catch {
+      this.hud.say('The screenshot did not work. Please try again.');
+    }
+  }
+
+  /** Everything stands still until the picture is sharp. Then it is taken. */
+  private expose(renderer: Renderer, exposure: Exposure, dt: number): void {
+    const { accumulator, canvas } = this;
+    const late = performance.now() - exposure.since > PICTURE_MS;
+    if (accumulator.samples < (late ? 1 : PICTURE_SAMPLES)) {
+      this.drawStill(renderer, this.drawn, dt, PICTURE_BUDGET_MS);
+      return;
+    }
+    renderer.showStill();
+    this.fade = 1;
+    this.exposure = null;
+    // In the same task as the drawing: afterwards the canvas belongs to the screen.
+    canvas.toBlob((blob) => {
+      if (blob) exposure.done(blob);
+      else exposure.failed(new Error('The browser made no picture of the canvas.'));
+    }, 'image/png');
+  }
+
+  // Performance test
+
+  private async testPerformance(): Promise<void> {
+    const { renderer, store, ui } = this;
+    if (this.test || !renderer) return;
+    this.endTour();
+    const before = { scene: this.currentScene(), values: { ...store.values }, home: this.home };
+    const test: Test = { drawing: true, probe: null, stop: new AbortController() };
+    this.test = test;
+    document.body.classList.add('testing');
+    ui.classList.remove('menu', 'hidden');
+    const progress = showProgress(ui, () => test.stop.abort(new Error('Test stopped')));
+    const hide = (): void => {
+      if (document.hidden) test.stop.abort(new Error('The test only runs while the page is in view. It has stopped.'));
+    };
+    document.addEventListener('visibilitychange', hide);
+    // The same settings everywhere, or the results could not be compared.
+    for (const p of SCHEMA) store.set(p.id, p.default);
+
+    const getSize = (): readonly [number, number] => this.size;
+    const getRefresh = (): number => this.pacer.refresh;
+    const host: Host = {
+      renderer,
+      canvas: this.canvas,
+      get size() {
+        return getSize();
+      },
+      get refreshMs() {
+        return getRefresh();
+      },
+      fly: async (flight, from, seconds, probe) => {
+        const track = showcaseTrack(flight);
+        if (!track) return;
+        this.setOff(sceneOf(flight), track, from);
+        test.drawing = false;
+        let time = 0;
+        try {
+          await new Promise<void>((done, failed) => {
+            test.stop.signal.addEventListener('abort', () => failed(test.stop.signal.reason as Error), { once: true });
+            void renderer.lost.then((info) => failed(new Error(`The graphics card was reset: ${info.message}`)));
+            test.probe = (frame) => {
+              probe(frame);
+              time += frame.gapMs;
+              if (time >= seconds * 1000) done();
+            };
+          });
+        } finally {
+          test.probe = null;
+          test.drawing = true;
+          this.endTour();
+        }
+      },
+    };
+
+    const finish = (): void => {
+      this.test = null;
+      document.body.classList.remove('testing');
+      this.loadScene(before.scene, false);
+      for (const p of SCHEMA) store.set(p.id, before.values[p.id]);
+      this.home = before.home;
+      this.panel.sync();
+    };
+    try {
+      await this.others; // compiling would slow down the first views
+      const report = await runTest(host, test.stop.signal, (part, text) =>
+        progress.set((part - 1) / PARTS, `${part} of ${PARTS}: ${text}`),
+      );
+      showReport(ui, report, {
+        again: () => {
+          finish();
+          void this.testPerformance();
+        },
+        close: finish,
+      });
+    } catch (error) {
+      finish();
+      this.hud.say(error instanceof Error ? error.message : String(error), 5);
+    } finally {
+      progress.remove();
+      document.removeEventListener('visibilitychange', hide);
+      test.drawing = false;
+    }
+  }
+
   // Frame loop
 
   private readonly tick = (now: number): void => {
     requestAnimationFrame(this.tick);
-    if (this.renderer?.busy) return;
+    if (this.test?.drawing) {
+      this.lastFrame = now;
+      return;
+    }
+    if (!this.pacer.due(now, this.store.values.targetFps) || this.renderer?.busy) return;
     const elapsed = now - this.lastFrame;
     this.lastFrame = now;
     if (elapsed <= 0 || !this.renderer) return;
+    const start = performance.now();
     if (elapsed < 1000) this.frameMs += (elapsed - this.frameMs) * 0.1;
-    const dt = Math.min(elapsed / 1000, MAX_DT);
+    this.advance(this.renderer, now, Math.min(elapsed / 1000, MAX_DT));
+    this.test?.probe?.({
+      gapMs: elapsed,
+      cpuMs: performance.now() - start,
+      gpuMs: this.gpuMs,
+      scale: this.shown.scale,
+    });
+  };
 
+  private advance(renderer: Renderer, now: number, dt: number): void {
     const { store, flight, accumulator, location } = this;
+    if (this.exposure && !this.stale) return this.expose(renderer, this.exposure, dt);
+
     const values = this.animator.apply(store.values, store.oscillations, dt);
+    this.drawn = values;
     const edited = store.version !== this.seenVersion;
     this.seenVersion = store.version;
     const animating = store.oscillations.length > 0 && !this.animator.paused;
@@ -374,7 +595,8 @@ class App {
     if (edited || reshaping) this.reshape(values);
 
     const bound = FRACTALS[store.fractal].bound(values);
-    const input = this.input.sample(values.fov);
+    const sampled = this.input.sample(values.fov, dt);
+    const input = this.test ? NO_INPUT : sampled;
     if (this.tour && (isSteering(input) || (edited && this.tour.shape !== this.describeShape()))) this.takeOver();
     const moved = this.tour
       ? this.advanceTour(this.tour, dt)
@@ -388,11 +610,11 @@ class App {
 
     if (moved || edited || animating || this.stale) {
       accumulator.reset();
-      this.stale = !this.drawMoving(this.renderer, values);
+      this.stale = !this.drawMoving(renderer, values);
     } else {
       const rested = accumulator.refine(this.shown.scale);
-      if (rested > 0) this.drawMoving(this.renderer, values, rested);
-      else this.drawStill(this.renderer, values, dt);
+      if (rested > 0) this.drawMoving(renderer, values, rested);
+      else this.drawStill(renderer, values, dt);
     }
 
     this.hud.update(now, () => ({
@@ -405,7 +627,7 @@ class App {
       logDistance: location.logDistance,
       speed: flight.speed,
     }));
-  };
+  }
 
   private fitCanvas(renderer: Renderer): readonly [number, number] {
     const width = Math.max(1, Math.min(this.size[0], renderer.maxSize));
@@ -424,24 +646,20 @@ class App {
     resting: boolean,
     jitter: readonly [number, number],
   ): View {
-    const { logDistance, orbit, position } = this.location;
+    const { logDistance } = this.location;
     if (logDistance !== -Infinity) this.unit = Math.floor(logDistance);
-    return {
+    return viewFrom(this.location, this.unit, {
       fractal: this.store.fractal,
       values,
       map: this.map,
-      position,
       orientation: this.flight.orientation,
-      unit: this.unit,
-      clearance: 2 ** (logDistance - this.unit),
-      lastLevel: orbit.last,
       width: size[0],
       height: size[1],
       screenHeight: this.canvas.height,
       resting,
       jitter,
       frame: this.frame++,
-    };
+    });
   }
 
   /** One frame at the internal resolution that fits the time budget. `rested` counts those since the view stopped. */
@@ -451,7 +669,10 @@ class App {
     const scale = this.resolution.current(autoResolution, resolutionScale);
     const width = Math.max(1, Math.round(canvasWidth * scale));
     const height = Math.max(1, Math.round(canvasHeight * scale));
-    if (!renderer.isReady(this.store.fractal)) return false;
+    if (!renderer.isReady(this.store.fractal, this.map.turned)) {
+      void renderer.prepare(this.store.fractal, this.map.turned);
+      return false;
+    }
     const view = this.view(values, [width, height], false, jitterFor(1 + (this.frame % JITTER_CYCLE)));
     renderer.render({
       view,
@@ -462,19 +683,21 @@ class App {
       onGpuTime: (ms) => {
         this.gpuMs = ms;
         this.accumulator.estimate(ms / (width * height), canvasWidth);
-        this.resolution.report(ms, scale, targetFps, resolutionScale);
+        this.resolution.report(ms, scale, this.pacer.frameMs(targetFps), resolutionScale);
       },
     });
+    this.pacer.drawn();
     this.fade = 0;
     this.shown = { width, height, scale };
     return true;
   }
 
   /** The view is at rest: add to the full-resolution, anti-aliased image. */
-  private drawStill(renderer: Renderer, values: ParamValues, dt: number): void {
+  private drawStill(renderer: Renderer, values: ParamValues, dt: number, budget?: number): void {
     const { width, height } = this.canvas;
-    const strip = this.accumulator.next(height);
+    const strip = this.accumulator.next(height, budget);
     if (!strip) return;
+    this.pacer.drawn();
     if (this.accumulator.samples > 0) this.fade = Math.min(1, this.fade + dt / FADE_SECONDS);
     renderer.render({
       view: this.view(values, [width, height], true, strip.jitter),

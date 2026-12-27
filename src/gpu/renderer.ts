@@ -15,7 +15,7 @@ import { BLEND, BLEND_WGSL, packBlend, type BlendView } from './blend';
 import { openDevice } from './device';
 import { packUniforms, UNIFORMS, UNIFORMS_WGSL, type View } from './frame';
 import { UniformWriter } from './layout';
-import { GpuTimer } from './timer';
+import { GpuTimer, type OnGpuTime } from './timer';
 
 const MAP_WGSL: Readonly<Record<FractalId, string>> = {
   mandelbulb: mandelbulbWgsl,
@@ -76,7 +76,7 @@ export interface FrameJob {
   readonly rested: number;
   /** Share of the still image in what is shown, 0 to 1. */
   readonly still: number;
-  readonly onGpuTime: (ms: number) => void;
+  readonly onGpuTime: OnGpuTime;
 }
 
 export class Renderer {
@@ -91,6 +91,8 @@ export class Renderer {
   readonly lost: Promise<GPUDeviceLostInfo>;
   /** Largest canvas side this device can render to. */
   readonly maxSize: number;
+  /** Milliseconds it took to compile each fractal, as far as that is done. */
+  readonly compileMs = new Map<FractalId, number>();
 
   private readonly canvasFormat = navigator.gpu.getPreferredCanvasFormat();
   private readonly uniforms: GPUBuffer;
@@ -109,8 +111,10 @@ export class Renderer {
   private readonly copyPipeline: GPURenderPipeline;
   private readonly sampler: GPUSampler;
   private readonly timer: GpuTimer;
-  private readonly pending = new Map<FractalId, Promise<Passes>>();
-  private readonly ready = new Map<FractalId, Passes>();
+  private readonly modules = new Map<FractalId, GPUShaderModule>();
+  /** By fractal, and whether its own rotation is in use. */
+  private readonly pending = new Map<string, Promise<Passes>>();
+  private readonly ready = new Map<string, Passes>();
   private images: Images | null = null;
   /** Which of the two history images is on screen. */
   private turn: 0 | 1 = 0;
@@ -198,32 +202,41 @@ export class Renderer {
     return module;
   }
 
-  /** Compiles a fractal's pipelines off the main thread, once. */
-  prepare(fractal: FractalId): Promise<Passes> {
-    const known = this.pending.get(fractal);
+  /** Compiles a fractal's pipelines off the main thread, once. `turned` is for one with its own rotation in use. */
+  prepare(fractal: FractalId, turned: boolean): Promise<Passes> {
+    const key = variant(fractal, turned);
+    const known = this.pending.get(key);
     if (known) return known;
-    const made = this.compile(fractal).then((passes) => {
+    const start = performance.now();
+    const made = this.compile(fractal, turned).then((passes) => {
       this.warmUp(passes);
-      this.ready.set(fractal, passes);
+      this.ready.set(key, passes);
+      if (!this.compileMs.has(fractal)) this.compileMs.set(fractal, performance.now() - start);
       return passes;
     });
-    this.pending.set(fractal, made);
+    this.pending.set(key, made);
     return made;
   }
 
-  private async compile(fractal: FractalId): Promise<Passes> {
+  private async compile(fractal: FractalId, turned: boolean): Promise<Passes> {
     const { device } = this;
-    const module = this.shader(fractal, [UNIFORMS_WGSL, distanceWgsl, MAP_WGSL[fractal], raymarchWgsl].join('\n'));
+    let module = this.modules.get(fractal);
+    if (!module) {
+      module = this.shader(fractal, [UNIFORMS_WGSL, distanceWgsl, MAP_WGSL[fractal], raymarchWgsl].join('\n'));
+      this.modules.set(fractal, module);
+    }
+    const code = module;
+    const constants = { TURNED: Number(turned) };
     const pipeline = (
       entryPoint: string,
       layout: GPUBindGroupLayout,
       target: GPUColorTargetState,
     ): Promise<GPURenderPipeline> =>
       device.createRenderPipelineAsync({
-        label: `${fractal} ${entryPoint}`,
+        label: `${variant(fractal, turned)} ${entryPoint}`,
         layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module },
-        fragment: { module, entryPoint, targets: [target] },
+        vertex: { module: code },
+        fragment: { module: code, entryPoint, constants, targets: [target] },
       });
     const [approach, march, light] = await Promise.all([
       pipeline('approach', this.approachLayout, { format: DISTANCE_FORMAT }),
@@ -313,13 +326,18 @@ export class Renderer {
     return made;
   }
 
-  isReady(fractal: FractalId): boolean {
-    return this.images !== null && this.ready.has(fractal);
+  isReady(fractal: FractalId, turned: boolean): boolean {
+    return this.images !== null && this.ready.has(variant(fractal, turned));
   }
 
   /** The GPU is behind; skip this display frame instead of adding to its queue. */
   get busy(): boolean {
     return this.queued >= MAX_QUEUED;
+  }
+
+  /** Whether GPU times are measured by the GPU itself, pass by pass. */
+  get exactTimes(): boolean {
+    return this.timer.exact;
   }
 
   private upload({ view, orbit }: FrameJob): void {
@@ -344,7 +362,7 @@ export class Renderer {
   /** Draws one frame. Returns false when it can't yet (still compiling, or no size). */
   render(job: FrameJob): boolean {
     const { view, strip } = job;
-    const passes = this.ready.get(view.fractal);
+    const passes = this.ready.get(variant(view.fractal, view.map.turned));
     const { images, device } = this;
     if (!passes || !images) return false;
     this.upload(job);
@@ -381,7 +399,7 @@ export class Renderer {
     if (approaching) {
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: images.starts.view, loadOp: 'clear', storeOp: 'store' }],
-        timestampWrites: timing.first,
+        timestampWrites: timing.pass('approach'),
       });
       pass.setPipeline(passes.approach);
       pass.setBindGroup(0, this.approachBindings);
@@ -390,11 +408,11 @@ export class Renderer {
       pass.end();
     }
     const weight = strip?.weight ?? 1;
-    const area = (target: Image, by: GPURenderPipeline, bindings: GPUBindGroup, first?: typeof timing.first): void => {
+    const area = (target: Image, by: GPURenderPipeline, bindings: GPUBindGroup, name: 'march' | 'light'): void => {
       const pass = encoder.beginRenderPass({
         // Later strips and samples add to what is there; a moving frame replaces it.
         colorAttachments: [{ view: target.view, loadOp: strip ? 'load' : 'clear', storeOp: 'store' }],
-        timestampWrites: first,
+        timestampWrites: timing.pass(name),
       });
       pass.setPipeline(by);
       pass.setBindGroup(0, bindings);
@@ -404,8 +422,8 @@ export class Renderer {
       pass.draw(3);
       pass.end();
     };
-    area(images.hits, passes.march, images.marchBindings, approaching ? undefined : timing.first);
-    area(strip ? images.still : images.fresh, passes.light, images.lightBindings);
+    area(images.hits, passes.march, images.marchBindings, 'march');
+    area(strip ? images.still : images.fresh, passes.light, images.lightBindings, 'light');
 
     const { orientation, values } = view;
     packBlend(this.blendWriter, {
@@ -424,11 +442,11 @@ export class Renderer {
 
     const screen = this.context.getCurrentTexture().createView();
     if (strip) {
-      draw([screen], this.showPipeline, images.still, images.history[this.turn], timing.last);
+      draw([screen], this.showPipeline, images.still, images.history[this.turn], timing.pass('blend'));
       this.shownStill = job.still;
     } else {
       const next = other(this.turn);
-      draw([screen, images.history[next].view], this.blendPipeline, images.fresh, images.history[this.turn], timing.last);
+      draw([screen, images.history[next].view], this.blendPipeline, images.fresh, images.history[this.turn], timing.pass('blend'));
       this.turn = next;
       this.old = { orientation, fov: values.fov };
       this.shownStill = 0;
@@ -445,9 +463,32 @@ export class Renderer {
     return true;
   }
 
+  /** Resolves once the GPU is done with everything it was given. */
+  settled(): Promise<undefined> {
+    return this.device.queue.onSubmittedWorkDone();
+  }
+
+  /** Puts the still image on screen by itself, for a picture of it. */
+  showStill(): void {
+    const { images, device } = this;
+    if (!images) return;
+    this.blendWriter.number('still', 1);
+    device.queue.writeBuffer(this.blendUniforms, 0, this.blendWriter.buffer);
+    const encoder = device.createCommandEncoder();
+    const view = this.context.getCurrentTexture().createView();
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] });
+    pass.setPipeline(this.showPipeline);
+    pass.setBindGroup(0, this.bindScreen(images, images.still, images.history[this.turn]));
+    pass.draw(3);
+    pass.end();
+    device.queue.submit([encoder.finish()]);
+    this.shownStill = 1;
+  }
+
   dispose(): void {
     this.device.destroy();
   }
 }
 
+const variant = (fractal: FractalId, turned: boolean): string => (turned ? `${fractal} turned` : fractal);
 const other = (turn: 0 | 1): 0 | 1 => (turn === 0 ? 1 : 0);

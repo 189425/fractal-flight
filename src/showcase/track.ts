@@ -1,5 +1,6 @@
 import { normalize, normalizeQuat, scale, type Quat, type Vec3 } from '../camera/math';
 import type { Offset } from '../deep/location';
+import type { Pose } from '../params/store';
 
 /**
  * A recorded flight. The camera's place is given as a direction and distance
@@ -48,6 +49,12 @@ export function sampleTrack(track: Track, seconds: number): TrackPoint {
     offset,
     orientation: normalizeQuat([value(4), value(5), value(6), value(7)]),
   };
+}
+
+/** The same place, the way scenes have it. */
+export function poseOf({ links, orientation }: TrackPoint): Pose {
+  const [first, ...beyond] = links;
+  return { position: scale(first!.vector, 2 ** first!.exponent), beyond, orientation };
 }
 
 /** Shares of four neighboring control points, at 0 to 1 between the middle two. */

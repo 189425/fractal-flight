@@ -1,4 +1,6 @@
 import { lookAt, type Vec3 } from '../camera/math';
+import { showcaseTrack } from '../showcase/flights';
+import { poseOf, sampleTrack } from '../showcase/track';
 import type { Pose, Scene } from './store';
 
 export interface Preset {
@@ -7,6 +9,12 @@ export interface Preset {
 }
 
 const aim = (position: Vec3, target: Vec3): Pose => ({ position, orientation: lookAt(position, target) });
+
+/** Where the scene's own flight begins, for those that rise from the depths. */
+const opening = (name: string, otherwise: Pose): Pose => {
+  const track = showcaseTrack(name);
+  return track ? poseOf(sampleTrack(track, 0)) : otherwise;
+};
 
 /** Starting points worth flying from. Quality settings are left as they are. */
 export const PRESETS: readonly Preset[] = [
@@ -114,6 +122,71 @@ export const PRESETS: readonly Preset[] = [
       fractal: 'sierpinski',
       params: { sierScale: 1.85, sierRotX: 14, sierRotY: -10, sierRotZ: 20, palette: 'spectrum' },
       pose: aim([1.606, 0.892, 1.606], [0, 0, 0]),
+    },
+  },
+  // From here on, the flights go deeper than ordinary numbers reach.
+  {
+    name: 'Coral abyss',
+    scene: {
+      fractal: 'mandelbox',
+      params: { boxScale: 2.8, boxRotX: 30, boxRotZ: 30, palette: 'reef', fog: 0 },
+      pose: aim([6.8, 5, 11.9], [0, -0.7, 0]),
+    },
+  },
+  {
+    name: 'Overgrown strata',
+    scene: {
+      fractal: 'mandelbox',
+      params: { boxScale: 2.3, boxMinRadius: 0.3, boxRotY: 12, palette: 'lichen', fog: 0 },
+      pose: aim([7, 5, 12.2], [0, -0.6, 0]),
+    },
+  },
+  {
+    name: 'Violet canyon',
+    scene: {
+      fractal: 'mandelbox',
+      params: { boxScale: 2.5, boxRotX: 10, boxRotY: 25, palette: 'orchid', fog: 0 },
+      pose: aim([6.5, 4.7, 11.2], [0, -0.6, 0]),
+    },
+  },
+  {
+    name: 'Snow crystal',
+    scene: {
+      fractal: 'mandelbox',
+      params: { boxScale: 3, boxMinRadius: 0.25, palette: 'glacier', fog: 0 },
+      pose: aim([5.8, 4.2, 9.9], [0, -0.5, 0]),
+    },
+  },
+  {
+    name: 'Old masonry',
+    scene: {
+      fractal: 'menger',
+      params: { mengerRotX: 8, mengerRotY: 14, fog: 0 },
+      pose: aim([1.7, 1.25, 2.5], [0, 0, 0]),
+    },
+  },
+  {
+    name: 'Endless scaffold',
+    scene: {
+      fractal: 'menger',
+      params: { mengerScale: 2.6, mengerOffsetZ: 0.5, palette: 'ember' },
+      pose: opening('Endless scaffold', aim([1.7, 1.25, 2.5], [0, 0, 0])),
+    },
+  },
+  {
+    name: 'Glowing web',
+    scene: {
+      fractal: 'sierpinski',
+      params: { sierRotX: 20, palette: 'spectrum' },
+      pose: opening('Glowing web', aim([2.3, 1, 2.1], [0, 0, 0])),
+    },
+  },
+  {
+    name: 'Dragon hide',
+    scene: {
+      fractal: 'mandelbulb',
+      params: { palette: 'spectrum' },
+      pose: aim([1.4, 0.8, 1.9], [0, 0, 0]),
     },
   },
 ];

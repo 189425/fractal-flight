@@ -128,6 +128,9 @@ fn shadow(x: vec3f, l: vec3f, t: f32, eps: f32, noise: f32) -> f32 {
 
 /// How much sky a point sees: the distance along the normal falls short where walls are close.
 fn openness(x: vec3f, n: vec3f, t: f32, eps: f32) -> f32 {
+  if (u.aoStrength == 0.0) {
+    return 1.0;
+  }
   var blocked = 0.0;
   var h = max(0.008 * t, 2.0 * eps);
   for (var i = 0u; i < 4u; i++) {

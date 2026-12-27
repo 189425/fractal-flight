@@ -1,6 +1,8 @@
-import { add, scale } from '../../src/camera/math';
+import { scale } from '../../src/camera/math';
+import { packFocus } from '../../src/showcase/flights';
+import { KNOT_VALUES } from '../../src/showcase/track';
 import { aimAlong } from './gaze';
-import { clearance, onPath, plan, type Path } from './plan';
+import { clearance, onPath, pathSeconds, plan, type Path } from './plan';
 import { SHOWPIECES, type Showpiece } from './scenes';
 import { findFocus, randomizer, richness, Shape } from './shape';
 
@@ -22,21 +24,21 @@ const digits = (x: number, n: number): number => Number(x.toFixed(n)) + 0;
 
 function record(piece: Showpiece, shape: Shape, path: Path): Recorded {
   const facing = aimAlong(shape, path, piece.style.open);
-  return {
-    focus: path.focus,
-    knots: path.logs.flatMap((log, i) => [
-      digits(log, 4),
-      ...path.directions[i]!.map((x) => digits(x, 5)),
-      ...facing[i]!.map((x) => digits(x, 5)),
-    ]),
-  };
+  const knots = path.logs.map((log, i) => [
+    digits(log, 4),
+    ...path.directions[i]!.map((x) => digits(x, 5)),
+    ...facing[i]!.map((x) => digits(x, 5)),
+  ]);
+  return { focus: packFocus(path.focus), knots: (piece.style.rising ? knots.reverse() : knots).flat() };
 }
 
 /** One control point per line, so that changes can be read. */
 function toText(flights: Readonly<Record<string, Recorded>>): string {
   const entries = Object.entries(flights).map(([key, { focus, knots }]) => {
     const rows: string[] = [];
-    for (let i = 0; i < knots.length; i += 8) rows.push(`      ${knots.slice(i, i + 8).join(', ')}`);
+    for (let i = 0; i < knots.length; i += KNOT_VALUES) {
+      rows.push(`      ${knots.slice(i, i + KNOT_VALUES).join(', ')}`);
+    }
     return `  ${JSON.stringify(key)}: {\n    "focus": [${focus.join(', ')}],\n    "knots": [\n${rows.join(',\n')}\n    ]\n  }`;
   });
   return `{\n${entries.join(',\n')}\n}\n`;
@@ -72,9 +74,10 @@ export function regenerate(keys: readonly string[], file: string): string {
 /** The most costly view along the way. */
 function worstStops(shape: Shape, path: Path): number {
   let most = 0;
-  for (let t = 0; t < 120; t += 3) {
+  shape.aim(path.focus);
+  for (let t = 0; t < pathSeconds(path); t += 3) {
     const { log, direction } = onPath(path, t);
-    most = Math.max(most, shape.at(t).stops(add(path.focus, scale(direction, 2 ** log))));
+    most = Math.max(most, shape.at(t).stops(direction, log));
   }
   return most;
 }
@@ -87,7 +90,7 @@ export function search(key: string, seed: number, seconds = 40): void {
   const shape = new Shape(scene);
   const random = randomizer(seed);
   const depth = Math.max(2, -Math.min(...style.profile.map(([, y]) => y)));
-  const found: { focus: readonly number[]; interest: number; cost: number; least: number }[] = [];
+  const found: { focus: Path['focus']; interest: number; cost: number; least: number }[] = [];
   const start = performance.now();
   while (performance.now() - start < seconds * 1000) {
     const focus = findFocus(shape.at(60), random, depth, style.open);
@@ -97,15 +100,15 @@ export function search(key: string, seed: number, seconds = 40): void {
     if (least < LEAST || worstStops(shape, path) > MOST_STOPS) continue;
     let interest = 0;
     let views = 0;
-    for (let t = 6; t < 112; t += 6) {
+    for (let t = 6; t < pathSeconds(path) - 8; t += 6) {
       const { log, direction } = onPath(path, t);
-      interest += richness(shape.at(t), add(path.focus, scale(direction, 2 ** log)), scale(direction, -1));
+      interest += richness(shape.at(t), direction, log, scale(direction, -1));
       views++;
     }
     found.push({ focus: path.focus, interest: interest / views, cost: path.cost, least });
   }
   found.sort((a, b) => b.interest - 0.12 * b.cost - (a.interest - 0.12 * a.cost));
   for (const f of found.slice(0, 6)) {
-    console.log(`[${f.focus.join(', ')}]  interest ${f.interest.toFixed(2)}, cost ${f.cost.toFixed(2)}, closest ${f.least.toFixed(2)}`);
+    console.log(`[${packFocus(f.focus).join(', ')}]  interest ${f.interest.toFixed(2)}, cost ${f.cost.toFixed(2)}, closest ${f.least.toFixed(2)}`);
   }
 }

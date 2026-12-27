@@ -32,6 +32,7 @@ const KEYS: readonly (readonly [string, string])[] = [
   ['H', 'hide panels'],
   ['R', 'reset view'],
   ['T', 'showcase flight'],
+  ['P', 'copy screenshot'],
   ['Esc', 'free the pointer'],
 ];
 
@@ -70,6 +71,7 @@ export class Hud {
       const term = document.createElement('dt');
       term.textContent = ROWS[key];
       this.cells[key] = document.createElement('dd');
+      term.dataset['row'] = this.cells[key].dataset['row'] = key;
       list.append(term, this.cells[key]);
     }
 

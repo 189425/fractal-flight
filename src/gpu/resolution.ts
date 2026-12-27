@@ -33,8 +33,8 @@ export class ResolutionController {
     return auto ? clamp(Math.round(this.scale * 64) / 64, MIN_SCALE, limit) : Math.min(limit, this.ceiling);
   }
 
-  /** Feed back the measured GPU time of a frame and the scale it was rendered at. */
-  report(gpuMs: number, renderedScale: number, targetFps: number, max: number): void {
+  /** Feed back the measured GPU time of a frame, the scale it was rendered at, and how long each frame is on screen. */
+  report(gpuMs: number, renderedScale: number, frameMs: number, max: number): void {
     if (!(gpuMs > 0) || !Number.isFinite(gpuMs)) return;
     this.ceiling = clamp(renderedScale * Math.min(Math.sqrt(LONGEST_MS / gpuMs), CLIMB), MIN_SCALE, 1);
     // Now and then a frame takes far longer because something else used the graphics
@@ -42,7 +42,7 @@ export class ResolutionController {
     this.costs.push(gpuMs / renderedScale ** 2);
     if (this.costs.length > 3) this.costs.shift();
     const cost = [...this.costs].sort((a, b) => a - b)[this.costs.length >> 1]!;
-    const budget = (1000 / targetFps) * BUDGET_SHARE;
+    const budget = frameMs * BUDGET_SHARE;
     const load = (cost * renderedScale ** 2) / budget;
     const ideal = Math.sqrt(budget / cost);
     if (load > 1.6) {

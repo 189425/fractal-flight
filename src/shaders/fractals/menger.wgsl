@@ -5,7 +5,7 @@ fn corner() -> vec3f {
 }
 
 fn foldToCorner(start: vec3f) -> vec3f {
-  var z = abs(u.iterRot * start);
+  var z = abs(turn(start));
   // Sort descending, so one corner stands in for all of them.
   if (z.x < z.y) { z = z.yxz; }
   if (z.x < z.z) { z = z.zyx; }
@@ -28,7 +28,7 @@ fn iterate(p: vec3f, seed: f32, limit: f32, z: ptr<function, vec4f>, grow: ptr<f
 fn nudge(z: vec4f, margin0: vec4f, margin1: vec4f, q: vec3f, limit: f32, near: ptr<function, Near>, trap: ptr<function, vec4f>) {
   const HALF = 0.70710678;
   const ROOT = 1.41421356;
-  var d = u.iterRot * (*near).d.xyz;
+  var d = turn((*near).d.xyz);
   d.x -= 2.0 * behindShift(d.x, margin0.x);
   d.y -= 2.0 * behindShift(d.y, margin0.y);
   d.z -= 2.0 * behindShift(d.z, margin0.z);

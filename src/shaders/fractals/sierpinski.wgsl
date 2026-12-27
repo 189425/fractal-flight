@@ -1,7 +1,7 @@
 const CURVED = false;
 
 fn foldToCorner(start: vec3f) -> vec3f {
-  var z = u.iterRot * start;
+  var z = turn(start);
   // Mirror in three planes of the tetrahedron towards the corner (1, 1, 1).
   if (z.x + z.y < 0.0) { z = vec3f(-z.y, -z.x, z.z); }
   if (z.x + z.z < 0.0) { z = vec3f(-z.z, z.y, -z.x); }
@@ -20,7 +20,7 @@ fn iterate(p: vec3f, seed: f32, limit: f32, z: ptr<function, vec4f>, grow: ptr<f
 fn nudge(z: vec4f, margin0: vec4f, margin1: vec4f, q: vec3f, limit: f32, near: ptr<function, Near>, trap: ptr<function, vec4f>) {
   const HALF = 0.70710678;
   const ROOT = 1.41421356;
-  var d = u.iterRot * (*near).d.xyz;
+  var d = turn((*near).d.xyz);
   let xy = ROOT * behindShift((d.x + d.y) * HALF, margin0.x);
   d.x -= xy;
   d.y -= xy;
